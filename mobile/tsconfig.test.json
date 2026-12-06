@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "CommonJS",
+    "moduleResolution": "Node",
+    "ignoreDeprecations": "6.0",
+    "types": ["node"],
+    "outDir": ".test-dist",
+    "rootDir": "src",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true
+  },
+  "include": [
+    "src/types/domain.ts",
+    "src/i18n/*.ts",
+    "src/utils/format.ts",
+    "src/utils/loanMath.ts",
+    "src/utils/analyticsMath.ts",
+    "src/utils/__tests__/loanMath.test.ts"
+  ]
+}

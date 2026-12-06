@@ -1,0 +1,20 @@
+export const COLORS = {
+  bg: '#F4F6F9',
+  surface: '#FFFFFF',
+  surfaceMuted: '#EDF1F7',
+  border: '#DCE2EC',
+  textPrimary: '#111827',
+  textSecondary: '#4B5563',
+  textMuted: '#6B7280',
+  primary: '#0F5132', // Deep emerald green for high outdoor sunlight legibility
+  primaryLight: '#E6F4EC',
+  accent: '#1D4ED8',
+  accentLight: '#EFF6FF',
+  warning: '#B45309',
+  warningLight: '#FEF3C7',
+  danger: '#B91C1C',
+  dangerLight: '#FEE2E2',
+  success: '#15803D',
+  successLight: '#DCFCE7',
+  white: '#FFFFFF',
+};
