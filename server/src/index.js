@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import mongoose from 'mongoose';
 import { createApp } from './app.js';
@@ -7,17 +8,32 @@ import { createMongoBackupRepository } from './services/backupRepository.js';
 
 const PORT = Number(process.env.PORT || 4000);
 const MONGODB_URI = process.env.MONGODB_URI;
-const SYNC_SECRET = process.env.SYNC_SECRET || '';
+const GOOGLE_CLIENT_ID = (process.env.GOOGLE_CLIENT_ID || '').trim();
+const RAW_TOKEN_SECRET = (process.env.AUTH_TOKEN_SECRET || '').trim();
 const MAX_SNAPSHOTS_PER_DEVICE = Number(process.env.MAX_SNAPSHOTS_PER_DEVICE || 30);
+
+const AUTH_TOKEN_SECRET =
+  RAW_TOKEN_SECRET ||
+  (MONGODB_URI
+    ? crypto.createHash('sha256').update(`${MONGODB_URI}:vasool-book-session`).digest('hex')
+    : '');
 
 async function start() {
   await connectDatabase(MONGODB_URI);
   console.log('Connected to MongoDB');
 
+  if (!GOOGLE_CLIENT_ID) {
+    console.warn('Warning: GOOGLE_CLIENT_ID is not set; Google Sign-In will fail until configured.');
+  }
+  if (!RAW_TOKEN_SECRET) {
+    console.warn('Warning: AUTH_TOKEN_SECRET is not set; using derived fallback key. Set AUTH_TOKEN_SECRET in production.');
+  }
+
   const repository = createMongoBackupRepository(MAX_SNAPSHOTS_PER_DEVICE);
   const app = createApp({
     repository,
-    syncSecret: SYNC_SECRET,
+    googleClientId: GOOGLE_CLIENT_ID,
+    tokenSecret: AUTH_TOKEN_SECRET,
     getDbStatus: () => (mongoose.connection.readyState === 1 ? 'connected' : 'disconnected'),
   });
 

@@ -12,13 +12,16 @@ CREATE TABLE IF NOT EXISTS app_settings (
   default_upfront_cut_percent REAL NOT NULL DEFAULT 5,
   default_weekly_rate_percent REAL NOT NULL DEFAULT 12.5,
   default_target_weeks INTEGER NOT NULL DEFAULT 10,
+  day_defaults_json TEXT NOT NULL DEFAULT '{}',
   pin_enabled INTEGER NOT NULL DEFAULT 0,
   pin_hash TEXT,
   biometric_enabled INTEGER NOT NULL DEFAULT 0,
   backup_server_url TEXT NOT NULL DEFAULT 'http://192.168.1.10:4000',
+  backup_email TEXT NOT NULL DEFAULT '',
   sync_secret TEXT NOT NULL DEFAULT '',
   device_id TEXT NOT NULL DEFAULT 'default-financier',
-  last_backup_at TEXT
+  last_backup_at TEXT,
+  last_local_change_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS borrowers (

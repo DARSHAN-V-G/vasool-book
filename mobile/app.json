@@ -15,7 +15,8 @@
       },
       "permissions": [
         "USE_BIOMETRIC",
-        "USE_FINGERPRINT"
+        "USE_FINGERPRINT",
+        "ACCESS_NETWORK_STATE"
       ]
     },
     "ios": {
@@ -33,7 +34,9 @@
         }
       ],
       "expo-asset",
-      "expo-font"
+      "expo-font",
+      "expo-background-task",
+      "expo-secure-store"
     ]
   }
 }

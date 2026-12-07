@@ -19,6 +19,7 @@ import { useApp } from '../context/AppContext';
 import { exportFullBackupPayload, hashPin } from '../db/repository';
 import { tFormat } from '../i18n';
 import {
+  claimLegacyDeviceBackups,
   CloudSnapshotSummary,
   listCloudBackups,
   restoreLatestFromMongo,
@@ -27,27 +28,42 @@ import {
 } from '../services/backupService';
 import { WeekdayPickerModal } from '../components/WeekdayPickerModal';
 import { COLORS } from '../theme/colors';
-import { AppLanguage, WeekdayIndex } from '../types/domain';
+import { AppLanguage, DayLoanDefaults, WeekdayIndex } from '../types/domain';
 import {
   formatCurrency,
   formatTimestampDate,
   getWeekdayName,
 } from '../utils/format';
+import { getDayLoanDefaults } from '../utils/loanMath';
 
 export function SettingsScreen() {
-  const { settings, t, updateAppSettings, refreshAll } = useApp();
+  const {
+    settings,
+    authSession,
+    autoSyncStatus,
+    t,
+    updateAppSettings,
+    refreshAll,
+    signInWithGoogle,
+    signOutGoogle,
+  } = useApp();
 
+  const initialDayDefaults = getDayLoanDefaults(
+    settings,
+    settings.mainCollectionDay
+  );
   const [currencySymbol, setCurrencySymbol] = useState(settings.currencySymbol);
   const [mainDay, setMainDay] = useState<WeekdayIndex>(settings.mainCollectionDay);
   const [dayPickerVisible, setDayPickerVisible] = useState(false);
-  const [cutPct, setCutPct] = useState(String(settings.defaultUpfrontCutPercent));
-  const [weeklyPct, setWeeklyPct] = useState(String(settings.defaultWeeklyRatePercent));
-  const [weeksText, setWeeksText] = useState(String(settings.defaultTargetWeeks));
+  const [cutPct, setCutPct] = useState(String(initialDayDefaults.upfrontCutPercent));
+  const [weeklyPct, setWeeklyPct] = useState(
+    String(initialDayDefaults.weeklyRatePercent)
+  );
+  const [weeksText, setWeeksText] = useState(String(initialDayDefaults.targetWeeks));
 
   const [newPin, setNewPin] = useState('');
   const [serverUrl, setServerUrl] = useState(settings.backupServerUrl);
-  const [deviceId, setDeviceId] = useState(settings.deviceId);
-  const [syncSecret, setSyncSecret] = useState(settings.syncSecret);
+  const [legacyDeviceIdInput, setLegacyDeviceIdInput] = useState('');
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [backupModalVisible, setBackupModalVisible] = useState(false);
@@ -55,27 +71,49 @@ export function SettingsScreen() {
   const [snapshots, setSnapshots] = useState<CloudSnapshotSummary[]>([]);
 
   useEffect(() => {
+    const dayCfg = getDayLoanDefaults(settings, settings.mainCollectionDay);
     setCurrencySymbol(settings.currencySymbol);
     setMainDay(settings.mainCollectionDay);
-    setCutPct(String(settings.defaultUpfrontCutPercent));
-    setWeeklyPct(String(settings.defaultWeeklyRatePercent));
-    setWeeksText(String(settings.defaultTargetWeeks));
+    setCutPct(String(dayCfg.upfrontCutPercent));
+    setWeeklyPct(String(dayCfg.weeklyRatePercent));
+    setWeeksText(String(dayCfg.targetWeeks));
     setServerUrl(settings.backupServerUrl);
-    setDeviceId(settings.deviceId);
-    setSyncSecret(settings.syncSecret);
   }, [settings]);
+
+  const handleSelectDefaultDay = (nextDay: WeekdayIndex) => {
+    setMainDay(nextDay);
+    const dayCfg = getDayLoanDefaults(settings, nextDay);
+    setCutPct(String(dayCfg.upfrontCutPercent));
+    setWeeklyPct(String(dayCfg.weeklyRatePercent));
+    setWeeksText(String(dayCfg.targetWeeks));
+  };
 
   const handleLanguageSwitch = async (language: AppLanguage) => {
     await updateAppSettings({ language });
   };
 
   const handleSaveDefaults = async () => {
+    const parsedCut = Number(cutPct);
+    const parsedWeekly = Number(weeklyPct);
+    const parsedWeeks = Number(weeksText);
+    const dayConfig: DayLoanDefaults = {
+      upfrontCutPercent:
+        Number.isFinite(parsedCut) && parsedCut >= 0 ? parsedCut : 5,
+      weeklyRatePercent:
+        Number.isFinite(parsedWeekly) && parsedWeekly > 0 ? parsedWeekly : 12.5,
+      targetWeeks:
+        Number.isFinite(parsedWeeks) && parsedWeeks >= 1
+          ? Math.round(parsedWeeks)
+          : 10,
+    };
+
     await updateAppSettings({
       currencySymbol: currencySymbol.trim() || '₹',
       mainCollectionDay: mainDay,
-      defaultUpfrontCutPercent: Math.max(0, Number(cutPct) || 5),
-      defaultWeeklyRatePercent: Math.max(0.1, Number(weeklyPct) || 12.5),
-      defaultTargetWeeks: Math.max(1, Math.round(Number(weeksText) || 10)),
+      dayDefaults: {
+        ...settings.dayDefaults,
+        [mainDay]: dayConfig,
+      },
     });
     Alert.alert(t.common.success, t.settings.defaultsSaved);
   };
@@ -131,12 +169,48 @@ export function SettingsScreen() {
     }
   };
 
+  const autoSyncLabel =
+    autoSyncStatus === 'syncing'
+      ? t.settings.autoSyncSyncing
+      : autoSyncStatus === 'synced'
+        ? t.settings.autoSyncSynced
+        : autoSyncStatus === 'pending'
+          ? t.settings.autoSyncPending
+          : autoSyncStatus === 'error'
+            ? t.settings.autoSyncError
+            : t.settings.autoSyncUnconfigured;
+
+  const getEffectiveSyncSettings = () => ({
+    ...settings,
+    backupServerUrl: serverUrl.trim(),
+    backupEmail: authSession?.email || settings.backupEmail,
+  });
+
   const saveSyncConfig = async () => {
     await updateAppSettings({
       backupServerUrl: serverUrl.trim(),
-      deviceId: deviceId.trim() || 'default-financier',
-      syncSecret: syncSecret.trim(),
     });
+  };
+
+  const handleGoogleSignIn = async () => {
+    try {
+      setBusyAction('googleAuth');
+      await saveSyncConfig();
+      const outcome = await signInWithGoogle(serverUrl.trim());
+      if (!outcome.cancelled) {
+        await refreshAll();
+      }
+    } catch (err) {
+      Alert.alert(t.common.error, (err as Error).message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    await signOutGoogle();
+    setBackupModalVisible(false);
+    Alert.alert(t.common.success, t.settings.googleSignedOutMsg);
   };
 
   const handleTestConnection = async () => {
@@ -156,16 +230,14 @@ export function SettingsScreen() {
   };
 
   const handleBackupNow = async () => {
+    if (!authSession) {
+      Alert.alert(t.common.error, t.settings.invalidEmailError);
+      return;
+    }
     try {
       setBusyAction('backup');
       await saveSyncConfig();
-      const effectiveSettings = {
-        ...settings,
-        backupServerUrl: serverUrl.trim(),
-        deviceId: deviceId.trim() || 'default-financier',
-        syncSecret: syncSecret.trim(),
-      };
-      const result = await uploadBackupToMongo(effectiveSettings);
+      const result = await uploadBackupToMongo(getEffectiveSyncSettings());
       await refreshAll();
       Alert.alert(
         t.common.success,
@@ -175,6 +247,7 @@ export function SettingsScreen() {
         })
       );
     } catch (err) {
+      await refreshAll().catch(() => {});
       Alert.alert(t.common.error, (err as Error).message);
     } finally {
       setBusyAction(null);
@@ -182,6 +255,10 @@ export function SettingsScreen() {
   };
 
   const performRestore = async (snapshotId?: string, dateLabel?: string, stats?: CloudSnapshotSummary['stats']) => {
+    if (!authSession) {
+      Alert.alert(t.common.error, t.settings.invalidEmailError);
+      return;
+    }
     const confirmBody = tFormat(t.settings.restoreConfirmBody, {
       date: dateLabel || 'latest',
       borrowers: stats?.borrowerCount ?? '—',
@@ -197,13 +274,10 @@ export function SettingsScreen() {
           try {
             setBusyAction('restore');
             await saveSyncConfig();
-            const effectiveSettings = {
-              ...settings,
-              backupServerUrl: serverUrl.trim(),
-              deviceId: deviceId.trim() || 'default-financier',
-              syncSecret: syncSecret.trim(),
-            };
-            const restored = await restoreLatestFromMongo(effectiveSettings, snapshotId);
+            const restored = await restoreLatestFromMongo(
+              getEffectiveSyncSettings(),
+              snapshotId
+            );
             await refreshAll();
             setBackupModalView('MAIN');
             setBackupModalVisible(false);
@@ -215,6 +289,7 @@ export function SettingsScreen() {
               })
             );
           } catch (err) {
+            await refreshAll().catch(() => {});
             Alert.alert(t.common.error, (err as Error).message);
           } finally {
             setBusyAction(null);
@@ -225,18 +300,49 @@ export function SettingsScreen() {
   };
 
   const handleViewHistory = async () => {
+    if (!authSession) {
+      Alert.alert(t.common.error, t.settings.invalidEmailError);
+      return;
+    }
     try {
       setBusyAction('history');
       await saveSyncConfig();
-      const list = await listCloudBackups({
-        ...settings,
-        backupServerUrl: serverUrl.trim(),
-        deviceId: deviceId.trim() || 'default-financier',
-        syncSecret: syncSecret.trim(),
-      });
+      const list = await listCloudBackups(getEffectiveSyncSettings());
       setSnapshots(list);
       setBackupModalView('HISTORY');
     } catch (err) {
+      await refreshAll().catch(() => {});
+      Alert.alert(t.common.error, (err as Error).message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleClaimLegacyDevice = async () => {
+    if (!authSession) {
+      Alert.alert(t.common.error, t.settings.invalidEmailError);
+      return;
+    }
+    const targetLegacyId = legacyDeviceIdInput.trim();
+    if (!targetLegacyId) {
+      return;
+    }
+    try {
+      setBusyAction('claimLegacy');
+      await saveSyncConfig();
+      const effective = getEffectiveSyncSettings();
+      const res = await claimLegacyDeviceBackups(effective, targetLegacyId);
+      const refreshedList = await listCloudBackups(effective);
+      setSnapshots(refreshedList);
+      setLegacyDeviceIdInput('');
+      Alert.alert(
+        t.common.success,
+        res.modifiedCount > 0
+          ? tFormat(t.settings.legacyClaimSuccess, { count: res.modifiedCount })
+          : t.settings.legacyClaimNone
+      );
+    } catch (err) {
+      await refreshAll().catch(() => {});
       Alert.alert(t.common.error, (err as Error).message);
     } finally {
       setBusyAction(null);
@@ -397,6 +503,7 @@ export function SettingsScreen() {
             ? formatTimestampDate(settings.lastBackupAt)
             : t.settings.neverBackedUp}
         </Text>
+        <Text style={styles.helper}>{t.settings.autoSyncNote} · {autoSyncLabel}</Text>
 
         <TouchableOpacity
           style={styles.backupLaunchBtn}
@@ -454,6 +561,31 @@ export function SettingsScreen() {
 
             {backupModalView === 'HISTORY' ? (
               <ScrollView showsVerticalScrollIndicator={false}>
+                <View style={styles.legacyBox}>
+                  <Text style={styles.legacyTitle}>{t.settings.legacyClaimTitle}</Text>
+                  <Text style={styles.helper}>{t.settings.legacyClaimHint}</Text>
+                  <View style={styles.pinRow}>
+                    <TextInput
+                      style={[styles.input, { flex: 1, marginBottom: 0 }]}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      value={legacyDeviceIdInput}
+                      onChangeText={setLegacyDeviceIdInput}
+                      placeholder={t.settings.legacyDeviceIdPlaceholder}
+                      placeholderTextColor={COLORS.textMuted}
+                    />
+                    <TouchableOpacity
+                      style={styles.inlineBtn}
+                      onPress={handleClaimLegacyDevice}
+                      disabled={busyAction !== null || !legacyDeviceIdInput.trim()}
+                    >
+                      <Text style={styles.inlineBtnText}>
+                        {t.settings.legacyClaimBtn}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
                 {snapshots.length === 0 ? (
                   <Text style={styles.helper}>{t.common.noData}</Text>
                 ) : (
@@ -500,6 +632,7 @@ export function SettingsScreen() {
                     ? formatTimestampDate(settings.lastBackupAt)
                     : t.settings.neverBackedUp}
                 </Text>
+                <Text style={styles.helper}>{t.settings.autoSyncNote} · {autoSyncLabel}</Text>
 
                 <Text style={styles.label}>{t.settings.serverUrlLabel}</Text>
                 <TextInput
@@ -512,24 +645,42 @@ export function SettingsScreen() {
                 />
                 <Text style={styles.helper}>{t.settings.serverUrlHint}</Text>
 
-                <Text style={styles.label}>{t.settings.deviceIdLabel}</Text>
-                <TextInput
-                  style={styles.input}
-                  autoCapitalize="none"
-                  value={deviceId}
-                  onChangeText={setDeviceId}
-                />
-
-                <Text style={styles.label}>{t.settings.syncSecretLabel}</Text>
-                <TextInput
-                  style={styles.input}
-                  autoCapitalize="none"
-                  secureTextEntry
-                  value={syncSecret}
-                  onChangeText={setSyncSecret}
-                  placeholder={t.settings.syncSecretPlaceholder}
-                  placeholderTextColor={COLORS.textMuted}
-                />
+                <Text style={styles.label}>{t.settings.backupEmailLabel}</Text>
+                {authSession ? (
+                  <View style={styles.googleAccountBox}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.googleAccountLabel}>
+                        {t.settings.googleSignedInAs}
+                      </Text>
+                      <Text style={styles.googleAccountEmail} numberOfLines={1}>
+                        {authSession.email}
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      style={styles.signOutBtn}
+                      onPress={handleGoogleSignOut}
+                      disabled={busyAction !== null}
+                    >
+                      <Text style={styles.signOutBtnText}>
+                        {t.settings.googleSignOutBtn}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : (
+                  <TouchableOpacity
+                    style={[styles.primaryBtnHalf, { marginBottom: 8 }]}
+                    onPress={handleGoogleSignIn}
+                    disabled={busyAction !== null}
+                  >
+                    <Ionicons name="logo-google" size={16} color={COLORS.white} />
+                    <Text style={styles.primaryBtnText}>
+                      {t.settings.googleSignInBtn}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                <Text style={styles.helper}>
+                  {authSession ? t.settings.backupEmailHint : t.settings.googleNotSignedIn}
+                </Text>
 
                 {busyAction && (
                   <ActivityIndicator
@@ -604,7 +755,7 @@ export function SettingsScreen() {
         visible={dayPickerVisible}
         selectedDay={mainDay}
         title={t.borrowers.selectDayTitle}
-        onSelect={setMainDay}
+        onSelect={handleSelectDefaultDay}
         onClose={() => setDayPickerVisible(false)}
       />
     </ScrollView>
@@ -859,6 +1010,56 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: COLORS.textMuted,
     marginTop: 2,
+  },
+  legacyBox: {
+    backgroundColor: COLORS.surfaceMuted,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  legacyTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+    marginBottom: 4,
+  },
+  googleAccountBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: COLORS.primaryLight,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+    marginBottom: 6,
+  },
+  googleAccountLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: COLORS.primary,
+  },
+  googleAccountEmail: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+    marginTop: 2,
+  },
+  signOutBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  signOutBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
   },
   daySelectorBtn: {
     flexDirection: 'row',

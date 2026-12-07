@@ -21,12 +21,18 @@ import {
   WEEKDAY_INDICES,
 } from '../utils/format';
 
+export type CalendarPickerMode = 'date' | 'month' | 'year';
+type PickerStep = 'DAY' | 'YEAR' | 'MONTH';
+
 interface CalendarPickerModalProps {
   visible: boolean;
   selectedIsoDate: string;
+  mode?: CalendarPickerMode;
   title?: string;
   allowedWeekday?: WeekdayIndex;
-  onSelectDate: (isoDate: string) => void;
+  onSelectDate?: (isoDate: string) => void;
+  onSelectMonthYear?: (year: number, monthIndex: number) => void;
+  onSelectYear?: (year: number) => void;
   onClose: () => void;
 }
 
@@ -40,9 +46,12 @@ interface CalendarCell {
 export const CalendarPickerModal: React.FC<CalendarPickerModalProps> = ({
   visible,
   selectedIsoDate,
+  mode = 'date',
   title,
   allowedWeekday,
   onSelectDate,
+  onSelectMonthYear,
+  onSelectYear,
   onClose,
 }) => {
   const { settings, t } = useApp();
@@ -52,20 +61,28 @@ export const CalendarPickerModal: React.FC<CalendarPickerModalProps> = ({
     [selectedIsoDate]
   );
 
-  const [displayYear, setDisplayYear] = useState<number>(() =>
-    parseIsoDate(validSelectedIso).getFullYear()
+  const selectedTargetYear = parseIsoDate(validSelectedIso).getFullYear();
+  const selectedTargetMonth = parseIsoDate(validSelectedIso).getMonth();
+
+  const [displayYear, setDisplayYear] = useState<number>(() => selectedTargetYear);
+  const [displayMonth, setDisplayMonth] = useState<number>(() => selectedTargetMonth);
+  const [step, setStep] = useState<PickerStep>(() =>
+    mode === 'date' ? 'DAY' : 'YEAR'
   );
-  const [displayMonth, setDisplayMonth] = useState<number>(() =>
-    parseIsoDate(validSelectedIso).getMonth()
+  const [yearPageStart, setYearPageStart] = useState<number>(() =>
+    Math.floor(selectedTargetYear / 12) * 12
   );
 
   useEffect(() => {
     if (visible) {
       const target = parseIsoDate(validSelectedIso);
-      setDisplayYear(target.getFullYear());
+      const yr = target.getFullYear();
+      setDisplayYear(yr);
       setDisplayMonth(target.getMonth());
+      setYearPageStart(Math.floor(yr / 12) * 12);
+      setStep(mode === 'date' ? 'DAY' : 'YEAR');
     }
-  }, [visible, validSelectedIso]);
+  }, [visible, validSelectedIso, mode]);
 
   const todayIso = useMemo(() => toIsoDate(), [visible]);
   const yesterdayIso = useMemo(() => addDaysIso(todayIso, -1), [todayIso]);
@@ -123,9 +140,38 @@ export const CalendarPickerModal: React.FC<CalendarPickerModalProps> = ({
   };
 
   const handlePick = (iso: string) => {
-    onSelectDate(iso);
+    onSelectDate?.(iso);
     onClose();
   };
+
+  const handleOpenYearStep = () => {
+    setYearPageStart(Math.floor(displayYear / 12) * 12);
+    setStep('YEAR');
+  };
+
+  const handlePickYear = (year: number) => {
+    setDisplayYear(year);
+    if (mode === 'year') {
+      onSelectYear?.(year);
+      onClose();
+      return;
+    }
+    setStep('MONTH');
+  };
+
+  const handlePickMonth = (monthIdx: number) => {
+    setDisplayMonth(monthIdx);
+    if (mode === 'month') {
+      onSelectMonthYear?.(displayYear, monthIdx);
+      onClose();
+      return;
+    }
+    setStep('DAY');
+  };
+
+  const yearsGrid = Array.from({ length: 12 }, (_, idx) => yearPageStart + idx);
+  const yearRangeLabel = `${String(yearPageStart).slice(-2)}–${String(yearPageStart + 11).slice(-2)}`;
+  const displayYearTwoDigit = String(displayYear).slice(-2);
 
   const yesterdayAllowed =
     allowedWeekday === undefined || getWeekdayFromIso(yesterdayIso) === allowedWeekday;
@@ -148,24 +194,19 @@ export const CalendarPickerModal: React.FC<CalendarPickerModalProps> = ({
         <View style={styles.sheet}>
           <View style={styles.handle} />
           <View style={styles.header}>
-            <Text style={styles.title}>{title || t.collectionModal.dateLabel}</Text>
+            <Text style={styles.title}>
+              {step === 'YEAR'
+                ? t.collectionModal.selectYearHint
+                : step === 'MONTH'
+                  ? t.collectionModal.selectMonthHint
+                  : title || t.collectionModal.dateLabel}
+            </Text>
             <TouchableOpacity onPress={onClose} hitSlop={8}>
               <Text style={styles.closeText}>{t.common.close}</Text>
             </TouchableOpacity>
           </View>
 
-          {allowedWeekday !== undefined && (
-            <View style={styles.lockedBanner}>
-              <Ionicons name="lock-closed" size={14} color={COLORS.primary} />
-              <Text style={styles.lockedBannerText}>
-                {tFormat(t.collectionModal.dayLockedHint, {
-                  day: getWeekdayName(allowedWeekday, settings.language),
-                })}
-              </Text>
-            </View>
-          )}
-
-          {(yesterdayAllowed || todayAllowed) && (
+          {step === 'DAY' && (yesterdayAllowed || todayAllowed) && (
             <View style={styles.quickRow}>
               <TouchableOpacity
                 disabled={!yesterdayAllowed}
@@ -208,81 +249,193 @@ export const CalendarPickerModal: React.FC<CalendarPickerModalProps> = ({
             </View>
           )}
 
-          <View style={styles.monthBar}>
-            <TouchableOpacity
-              style={styles.navBtn}
-              onPress={goPrevMonth}
-              hitSlop={8}
-            >
-              <Ionicons name="chevron-back" size={20} color={COLORS.textPrimary} />
-            </TouchableOpacity>
-            <Text style={styles.monthTitle}>{headerMonthLabel}</Text>
-            <TouchableOpacity
-              style={styles.navBtn}
-              onPress={goNextMonth}
-              hitSlop={8}
-            >
-              <Ionicons name="chevron-forward" size={20} color={COLORS.textPrimary} />
-            </TouchableOpacity>
-          </View>
+          {step === 'YEAR' ? (
+            <>
+              <View style={styles.monthBar}>
+                <TouchableOpacity
+                  style={styles.navBtn}
+                  onPress={() => setYearPageStart((y) => y - 12)}
+                  hitSlop={8}
+                >
+                  <Ionicons name="chevron-back" size={20} color={COLORS.textPrimary} />
+                </TouchableOpacity>
+                <Text style={styles.monthTitle}>{yearRangeLabel}</Text>
+                <TouchableOpacity
+                  style={styles.navBtn}
+                  onPress={() => setYearPageStart((y) => y + 12)}
+                  hitSlop={8}
+                >
+                  <Ionicons name="chevron-forward" size={20} color={COLORS.textPrimary} />
+                </TouchableOpacity>
+              </View>
 
-          <View style={styles.weekdayRow}>
-            {WEEKDAY_INDICES.map((dayIdx) => {
-              const isAllowedCol = allowedWeekday === dayIdx;
-              return (
-                <View key={dayIdx} style={styles.weekdayCell}>
-                  <Text
-                    style={[
-                      styles.weekdayLabel,
-                      isAllowedCol && styles.weekdayLabelAllowed,
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {getWeekdayName(dayIdx, settings.language, true)}
-                  </Text>
-                </View>
-              );
-            })}
-          </View>
-
-          <View style={styles.grid}>
-            {weeks.map((week, rowIdx) => (
-              <View key={rowIdx} style={styles.weekRow}>
-                {week.map((cell) => {
-                  const isAllowed =
-                    allowedWeekday === undefined || cell.dayOfWeek === allowedWeekday;
-                  const isSelected = cell.isoDate === validSelectedIso && isAllowed;
-                  const isToday = cell.isoDate === todayIso;
+              <View style={styles.pickerGrid}>
+                {yearsGrid.map((yr) => {
+                  const isCurrent = yr === displayYear;
                   return (
                     <TouchableOpacity
-                      key={cell.isoDate}
-                      disabled={!isAllowed}
+                      key={yr}
                       style={[
-                        styles.dayCell,
-                        isToday && !isSelected && styles.dayCellToday,
-                        isSelected && styles.dayCellSelected,
-                        !isAllowed && styles.dayCellDisabled,
+                        styles.pickerTile,
+                        isCurrent && styles.pickerTileSelected,
                       ]}
-                      onPress={() => handlePick(cell.isoDate)}
+                      onPress={() => handlePickYear(yr)}
                       activeOpacity={0.75}
                     >
                       <Text
                         style={[
-                          styles.dayText,
-                          !cell.inCurrentMonth && styles.dayTextMuted,
-                          isToday && !isSelected && styles.dayTextToday,
-                          isSelected && styles.dayTextSelected,
-                          !isAllowed && styles.dayTextDisabled,
+                          styles.pickerTileText,
+                          isCurrent && styles.pickerTileTextSelected,
                         ]}
                       >
-                        {cell.dayNumber}
+                        {String(yr).slice(-2)}
                       </Text>
                     </TouchableOpacity>
                   );
                 })}
               </View>
-            ))}
-          </View>
+            </>
+          ) : step === 'MONTH' ? (
+            <>
+              <View style={styles.monthBar}>
+                <TouchableOpacity
+                  style={styles.navBtn}
+                  onPress={() => setDisplayYear((y) => y - 1)}
+                  hitSlop={8}
+                >
+                  <Ionicons name="chevron-back" size={20} color={COLORS.textPrimary} />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.monthHeaderPill}
+                  onPress={handleOpenYearStep}
+                  activeOpacity={0.75}
+                >
+                  <Text style={styles.monthTitle}>{displayYearTwoDigit}</Text>
+                  <Ionicons name="chevron-down" size={16} color={COLORS.primary} />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.navBtn}
+                  onPress={() => setDisplayYear((y) => y + 1)}
+                  hitSlop={8}
+                >
+                  <Ionicons name="chevron-forward" size={20} color={COLORS.textPrimary} />
+                </TouchableOpacity>
+              </View>
+
+              <View style={styles.pickerGrid}>
+                {Array.from({ length: 12 }, (_, mIdx) => {
+                  const isSelectedMonth =
+                    displayYear === selectedTargetYear &&
+                    mIdx === selectedTargetMonth;
+                  return (
+                    <TouchableOpacity
+                      key={mIdx}
+                      style={[
+                        styles.pickerTile,
+                        isSelectedMonth && styles.pickerTileSelected,
+                      ]}
+                      onPress={() => handlePickMonth(mIdx)}
+                      activeOpacity={0.75}
+                    >
+                      <Text
+                        style={[
+                          styles.pickerTileText,
+                          isSelectedMonth && styles.pickerTileTextSelected,
+                        ]}
+                      >
+                        {String(mIdx + 1).padStart(2, '0')}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </>
+          ) : (
+            <>
+              <View style={styles.monthBar}>
+                <TouchableOpacity
+                  style={styles.navBtn}
+                  onPress={goPrevMonth}
+                  hitSlop={8}
+                >
+                  <Ionicons name="chevron-back" size={20} color={COLORS.textPrimary} />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.monthHeaderPill}
+                  onPress={handleOpenYearStep}
+                  activeOpacity={0.75}
+                >
+                  <Text style={styles.monthTitle}>{headerMonthLabel}</Text>
+                  <Ionicons name="chevron-down" size={16} color={COLORS.primary} />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.navBtn}
+                  onPress={goNextMonth}
+                  hitSlop={8}
+                >
+                  <Ionicons name="chevron-forward" size={20} color={COLORS.textPrimary} />
+                </TouchableOpacity>
+              </View>
+
+              <View style={styles.weekdayRow}>
+                {WEEKDAY_INDICES.map((dayIdx) => {
+                  const isAllowedCol = allowedWeekday === dayIdx;
+                  return (
+                    <View key={dayIdx} style={styles.weekdayCell}>
+                      <Text
+                        style={[
+                          styles.weekdayLabel,
+                          isAllowedCol && styles.weekdayLabelAllowed,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {getWeekdayName(dayIdx, settings.language, true)}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </View>
+
+              <View style={styles.grid}>
+                {weeks.map((week, rowIdx) => (
+                  <View key={rowIdx} style={styles.weekRow}>
+                    {week.map((cell) => {
+                      const isAllowed =
+                        allowedWeekday === undefined || cell.dayOfWeek === allowedWeekday;
+                      const isSelected = cell.isoDate === validSelectedIso && isAllowed;
+                      const isToday = cell.isoDate === todayIso;
+                      return (
+                        <TouchableOpacity
+                          key={cell.isoDate}
+                          disabled={!isAllowed}
+                          style={[
+                            styles.dayCell,
+                            isToday && !isSelected && styles.dayCellToday,
+                            isSelected && styles.dayCellSelected,
+                            !isAllowed && styles.dayCellDisabled,
+                          ]}
+                          onPress={() => handlePick(cell.isoDate)}
+                          activeOpacity={0.75}
+                        >
+                          <Text
+                            style={[
+                              styles.dayText,
+                              !cell.inCurrentMonth && styles.dayTextMuted,
+                              isToday && !isSelected && styles.dayTextToday,
+                              isSelected && styles.dayTextSelected,
+                              !isAllowed && styles.dayTextDisabled,
+                            ]}
+                          >
+                            {cell.dayNumber}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                ))}
+              </View>
+            </>
+          )}
         </View>
       </View>
     </Modal>
@@ -378,6 +531,46 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '800',
     color: COLORS.textPrimary,
+  },
+  monthHeaderPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  pickerGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingVertical: 8,
+  },
+  pickerTile: {
+    width: '23%',
+    paddingVertical: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.bg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pickerTileSelected: {
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
+  },
+  pickerTileText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+  },
+  pickerTileTextSelected: {
+    color: COLORS.white,
+    fontWeight: '800',
   },
   weekdayRow: {
     flexDirection: 'row',

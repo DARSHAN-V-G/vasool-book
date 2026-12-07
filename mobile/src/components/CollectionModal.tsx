@@ -159,16 +159,6 @@ export function CollectionModal({
         : Math.min(remaining, effectiveLoan.weeklyInstallment)
     : 0;
 
-  const suggestInitialAmount = (target: Loan, payType: 'INTEREST_PAYMENT' | 'PRINCIPAL_RETURN') => {
-    if (target.loanType === 'MONTHLY_INTEREST') {
-      return payType === 'PRINCIPAL_RETURN'
-        ? target.principalRemaining
-        : target.monthlyInterestAmount;
-    }
-    const rem = Math.max(0, target.totalPayable - target.totalPaid);
-    return rem < target.weeklyInstallment ? rem : target.weeklyInstallment;
-  };
-
   useEffect(() => {
     if (!visible) return;
 
@@ -183,14 +173,9 @@ export function CollectionModal({
       setBorrowerSearch('');
       setMonthlyPayType(payType);
       setSelectedLoanId(editingTransaction.loanId);
-      if (editingTransaction.amount > 0) {
-        setAmountText(String(editingTransaction.amount));
-      } else if (loan) {
-        const suggested = suggestInitialAmount(loan, payType);
-        setAmountText(suggested > 0 ? String(suggested) : '');
-      } else {
-        setAmountText('');
-      }
+      setAmountText(
+        editingTransaction.amount > 0 ? String(editingTransaction.amount) : ''
+      );
       return;
     }
 
@@ -211,11 +196,10 @@ export function CollectionModal({
     setCalendarVisible(false);
     setBorrowerSearch('');
     setMonthlyPayType('INTEREST_PAYMENT');
+    setAmountText('');
 
     if (loan) {
       setSelectedLoanId(loan.id);
-      const suggested = suggestInitialAmount(loan, 'INTEREST_PAYMENT');
-      setAmountText(suggested > 0 ? String(suggested) : '');
     } else if (allowLoanSelect) {
       const startDow = getWeekdayFromIso(startIso);
       const firstEligible =
@@ -223,12 +207,6 @@ export function CollectionModal({
           (l) => l.status === 'ACTIVE' && isLoanEligibleForDay(l, startDow)
         ) || null;
       setSelectedLoanId(firstEligible?.id || '');
-      if (firstEligible) {
-        const suggested = suggestInitialAmount(firstEligible, 'INTEREST_PAYMENT');
-        setAmountText(suggested > 0 ? String(suggested) : '');
-      } else {
-        setAmountText('');
-      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, loan, editingTransaction, allowLoanSelect, initialDateIso]);
@@ -247,12 +225,7 @@ export function CollectionModal({
           ) || null;
         setSelectedLoanId(nextLoan?.id || '');
         setMonthlyPayType('INTEREST_PAYMENT');
-        if (nextLoan) {
-          const suggested = suggestInitialAmount(nextLoan, 'INTEREST_PAYMENT');
-          setAmountText(suggested > 0 ? String(suggested) : '');
-        } else {
-          setAmountText('');
-        }
+        setAmountText('');
       }
     }
   };
@@ -260,8 +233,7 @@ export function CollectionModal({
   const handleSelectManualLoan = (target: Loan) => {
     setSelectedLoanId(target.id);
     setMonthlyPayType('INTEREST_PAYMENT');
-    const suggested = suggestInitialAmount(target, 'INTEREST_PAYMENT');
-    setAmountText(suggested > 0 ? String(suggested) : '');
+    setAmountText('');
   };
 
   if (!visible) return null;
@@ -615,11 +587,7 @@ export function CollectionModal({
                         ]}
                         onPress={() => {
                           setMonthlyPayType('INTEREST_PAYMENT');
-                          setAmountText(
-                            String(
-                              suggestInitialAmount(effectiveLoan, 'INTEREST_PAYMENT')
-                            )
-                          );
+                          if (!editingTransaction) setAmountText('');
                         }}
                       >
                         <Text
@@ -640,11 +608,7 @@ export function CollectionModal({
                         ]}
                         onPress={() => {
                           setMonthlyPayType('PRINCIPAL_RETURN');
-                          setAmountText(
-                            String(
-                              suggestInitialAmount(effectiveLoan, 'PRINCIPAL_RETURN')
-                            )
-                          );
+                          if (!editingTransaction) setAmountText('');
                         }}
                       >
                         <Text
@@ -736,8 +700,6 @@ export function CollectionModal({
                   keyboardType="numeric"
                   value={amountText}
                   onChangeText={setAmountText}
-                  placeholder={t.collectionModal.customAmountPlaceholder}
-                  placeholderTextColor={COLORS.textMuted}
                 />
 
                 {!isManualMode && renderDateField()}
@@ -1050,7 +1012,7 @@ const styles = StyleSheet.create({
     marginTop: 10,
     marginBottom: 16,
     borderWidth: 1,
-    borderColor: '#FDE68A',
+    borderColor: COLORS.brand,
   },
   skipBtnText: {
     color: COLORS.warning,

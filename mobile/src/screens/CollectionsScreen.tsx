@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import React, { useLayoutEffect, useMemo, useState } from 'react';
 import {
+  Modal,
   ScrollView,
   SectionList,
   StyleSheet,
@@ -25,6 +26,7 @@ import {
 import {
   computeLoanProgress,
   computeMonthlyLoanProgress,
+  computeWeeklySummaryByDay,
 } from '../utils/loanMath';
 
 type StatusFilter = 'ALL' | 'PENDING' | 'PAID' | 'MISSED' | 'EXTENDED';
@@ -67,6 +69,8 @@ export function CollectionsScreen() {
   const [dayPickerVisible, setDayPickerVisible] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [search, setSearch] = useState('');
+  const [summaryVisible, setSummaryVisible] = useState(false);
+  const [showSummaryCut, setShowSummaryCut] = useState(false);
   const [collectingTarget, setCollectingTarget] = useState<{
     loan: Loan;
     borrower: Borrower;
@@ -108,6 +112,11 @@ export function CollectionsScreen() {
   const borrowerMap = useMemo(
     () => new Map(borrowers.map((b) => [b.id, b])),
     [borrowers]
+  );
+
+  const weeklySummary = useMemo(
+    () => computeWeeklySummaryByDay(loans),
+    [loans]
   );
 
   const txByLoan = useMemo(() => {
@@ -200,6 +209,70 @@ export function CollectionsScreen() {
     );
   };
 
+  const renderSummaryMetrics = (
+    requested: number,
+    upfrontCut: number,
+    disbursed: number,
+    remaining: number
+  ) => (
+    <View style={styles.summaryMetricsRow}>
+      <View style={styles.summaryMetricCol}>
+        <Text style={styles.summaryMetricLbl}>{t.collections.summaryColAsked}</Text>
+        <Text
+          style={styles.summaryMetricVal}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.78}
+        >
+          {formatCurrency(requested, settings.currencySymbol)}
+        </Text>
+      </View>
+
+      {showSummaryCut && (
+        <>
+          <View style={styles.summaryMetricCol}>
+            <Text style={styles.summaryMetricLbl}>{t.loanDetail.upfrontCut}</Text>
+            <Text
+              style={[styles.summaryMetricVal, { color: COLORS.warning }]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.78}
+            >
+              {formatCurrency(upfrontCut, settings.currencySymbol)}
+            </Text>
+          </View>
+          <View style={styles.summaryMetricCol}>
+            <Text style={styles.summaryMetricLbl}>
+              {t.collections.summaryColGivenOut}
+            </Text>
+            <Text
+              style={[styles.summaryMetricVal, { color: COLORS.accent }]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.78}
+            >
+              {formatCurrency(disbursed, settings.currencySymbol)}
+            </Text>
+          </View>
+        </>
+      )}
+
+      <View style={[styles.summaryMetricCol, { alignItems: 'flex-end' }]}>
+        <Text style={styles.summaryMetricLbl}>
+          {t.collections.summaryColYetToReceive}
+        </Text>
+        <Text
+          style={[styles.summaryMetricVal, { color: COLORS.primary }]}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.78}
+        >
+          {formatCurrency(remaining, settings.currencySymbol)}
+        </Text>
+      </View>
+    </View>
+  );
+
   const filterChips: { key: StatusFilter; label: string }[] = [
     { key: 'ALL', label: t.collections.filterAll },
     { key: 'PENDING', label: t.collections.filterPending },
@@ -279,13 +352,25 @@ export function CollectionsScreen() {
           )}
         </View>
 
-        <TextInput
-          style={styles.searchInput}
-          value={search}
-          onChangeText={setSearch}
-          placeholder={t.collections.searchPlaceholder}
-          placeholderTextColor={COLORS.textMuted}
-        />
+        <View style={styles.searchRow}>
+          <TextInput
+            style={[styles.searchInput, { flex: 1, marginBottom: 0 }]}
+            value={search}
+            onChangeText={setSearch}
+            placeholder={t.collections.searchPlaceholder}
+            placeholderTextColor={COLORS.textMuted}
+          />
+          {routeMode === 'WEEKLY' && (
+            <TouchableOpacity
+              style={styles.summaryBtn}
+              onPress={() => setSummaryVisible(true)}
+              activeOpacity={0.75}
+            >
+              <Ionicons name="stats-chart-outline" size={15} color={COLORS.primary} />
+              <Text style={styles.summaryBtnText}>{t.collections.summaryBtn}</Text>
+            </TouchableOpacity>
+          )}
+        </View>
 
         {routeMode === 'WEEKLY' && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterStrip}>
@@ -542,6 +627,111 @@ export function CollectionsScreen() {
         onSelect={setSelectedDay}
         onClose={() => setDayPickerVisible(false)}
       />
+
+      <Modal
+        visible={summaryVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setSummaryVisible(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <TouchableOpacity
+            style={styles.modalBackdropTouch}
+            activeOpacity={1}
+            onPress={() => setSummaryVisible(false)}
+          />
+          <View style={styles.modalSheet}>
+            <View style={styles.modalHandle} />
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>{t.collections.summaryModalTitle}</Text>
+              <TouchableOpacity
+                style={[styles.showCutPill, showSummaryCut && styles.showCutPillActive]}
+                onPress={() => setShowSummaryCut((prev) => !prev)}
+                activeOpacity={0.75}
+              >
+                <Ionicons
+                  name={showSummaryCut ? 'eye-off-outline' : 'eye-outline'}
+                  size={13}
+                  color={showSummaryCut ? COLORS.white : COLORS.primary}
+                />
+                <Text
+                  style={[
+                    styles.showCutText,
+                    showSummaryCut && styles.showCutTextActive,
+                  ]}
+                >
+                  {showSummaryCut ? t.common.hideCut : t.common.showCut}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setSummaryVisible(false)}
+                hitSlop={8}
+              >
+                <Text style={styles.modalCloseText}>{t.common.close}</Text>
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false}>
+              {weeklySummary.rows.map((row) => {
+                const isToday = row.day === todayDow;
+                const isSelected = selectedDay === row.day;
+                return (
+                  <View
+                    key={row.day}
+                    style={[
+                      styles.summaryDayCard,
+                      (isToday || isSelected) && styles.summaryDayCardHighlight,
+                    ]}
+                  >
+                    <View style={styles.summaryDayHeader}>
+                      <View style={styles.summaryDayTitleWrap}>
+                        <Text style={styles.summaryDayName}>
+                          {getWeekdayName(row.day, settings.language)}
+                        </Text>
+                        {isToday && (
+                          <View style={styles.summaryTodayBadge}>
+                            <Text style={styles.summaryTodayText}>{t.common.today}</Text>
+                          </View>
+                        )}
+                      </View>
+                      <Text style={styles.summaryLoanCount}>
+                        {tFormat(t.collections.summaryLoansCount, {
+                          count: row.loanCount,
+                        })}
+                      </Text>
+                    </View>
+
+                    {renderSummaryMetrics(
+                      row.requestedTotal,
+                      row.upfrontCutTotal,
+                      row.disbursedTotal,
+                      row.remainingTotal
+                    )}
+                  </View>
+                );
+              })}
+
+              <View style={styles.summaryTotalCard}>
+                <View style={styles.summaryDayHeader}>
+                  <Text style={styles.summaryTotalTitle}>{t.collections.sheetTotalRow}</Text>
+                  <Text style={styles.summaryLoanCount}>
+                    {tFormat(t.collections.summaryLoansCount, {
+                      count: weeklySummary.totalLoans,
+                    })}
+                  </Text>
+                </View>
+
+                {renderSummaryMetrics(
+                  weeklySummary.totalRequested,
+                  weeklySummary.totalUpfrontCut,
+                  weeklySummary.totalDisbursed,
+                  weeklySummary.totalRemaining
+                )}
+              </View>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -615,6 +805,28 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.textPrimary,
     flexShrink: 1,
+  },
+  searchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 8,
+  },
+  summaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    borderRadius: 10,
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+  },
+  summaryBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: COLORS.primary,
   },
   searchInput: {
     backgroundColor: COLORS.bg,
@@ -791,5 +1003,148 @@ const styles = StyleSheet.create({
   badgeText: {
     fontSize: 12,
     fontWeight: '700',
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    justifyContent: 'flex-end',
+  },
+  modalBackdropTouch: {
+    flex: 1,
+  },
+  modalSheet: {
+    backgroundColor: COLORS.surface,
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 24,
+    maxHeight: '86%',
+  },
+  modalHandle: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: COLORS.border,
+    alignSelf: 'center',
+    marginBottom: 12,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 12,
+  },
+  modalTitle: {
+    flex: 1,
+    fontSize: 16.5,
+    fontWeight: '800',
+    color: COLORS.textPrimary,
+  },
+  modalCloseText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: COLORS.primary,
+    flexShrink: 0,
+  },
+  showCutPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 14,
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+    flexShrink: 0,
+  },
+  showCutPillActive: {
+    backgroundColor: COLORS.primary,
+  },
+  showCutText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  showCutTextActive: {
+    color: COLORS.white,
+  },
+  summaryDayCard: {
+    backgroundColor: COLORS.bg,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  summaryDayCardHighlight: {
+    backgroundColor: COLORS.primaryLight,
+    borderColor: COLORS.primary,
+  },
+  summaryDayHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  summaryDayTitleWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  summaryDayName: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: COLORS.textPrimary,
+  },
+  summaryTodayBadge: {
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 8,
+  },
+  summaryTodayText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: COLORS.white,
+  },
+  summaryLoanCount: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+  },
+  summaryMetricsRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  summaryMetricCol: {
+    flex: 1,
+  },
+  summaryMetricLbl: {
+    fontSize: 11,
+    color: COLORS.textMuted,
+    fontWeight: '600',
+  },
+  summaryMetricVal: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: COLORS.textPrimary,
+    marginTop: 2,
+  },
+  summaryTotalCard: {
+    backgroundColor: COLORS.surfaceMuted,
+    borderRadius: 12,
+    padding: 12,
+    marginTop: 4,
+    marginBottom: 8,
+    borderWidth: 1.5,
+    borderColor: COLORS.primary,
+  },
+  summaryTotalTitle: {
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: COLORS.primary,
   },
 });

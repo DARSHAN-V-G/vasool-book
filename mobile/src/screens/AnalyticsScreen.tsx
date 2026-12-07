@@ -33,11 +33,25 @@ export function AnalyticsScreen() {
   const [offset, setOffset] = useState(0);
   const [selectedDailyIso, setSelectedDailyIso] = useState(() => toIsoDate());
   const [calendarVisible, setCalendarVisible] = useState(false);
+  const [periodPickerVisible, setPeriodPickerVisible] = useState(false);
   const todayIso = toIsoDate();
 
   const handleGranularityChange = (next: AnalyticsGranularity) => {
     setGranularity(next);
     setOffset(0);
+    setPeriodPickerVisible(false);
+  };
+
+  const handlePickPeriodMonth = (pickedYear: number, pickedMonthIdx: number) => {
+    const [baseYStr, baseMStr] = todayIso.split('-');
+    const baseYear = Number(baseYStr) || new Date().getFullYear();
+    const baseMonth = (Number(baseMStr) || 1) - 1;
+    setOffset((pickedYear - baseYear) * 12 + (pickedMonthIdx - baseMonth));
+  };
+
+  const handlePickPeriodYear = (pickedYear: number) => {
+    const baseYear = Number(todayIso.split('-')[0]) || new Date().getFullYear();
+    setOffset(pickedYear - baseYear);
   };
 
   const selectedWindow = useMemo(
@@ -152,9 +166,9 @@ export function AnalyticsScreen() {
 
           <View style={styles.kpiGrid}>
             <View style={styles.gridRow}>
-              <View style={[styles.kpiCard, { borderLeftColor: COLORS.accent }]}>
+              <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
                 <Text style={styles.kpiLabel}>{t.analytics.totalGiven}</Text>
-                <Text style={styles.kpiValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>
+                <Text style={[styles.kpiValue, { color: COLORS.primary }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>
                   {formatCurrency(dailyStats.totalGiven, settings.currencySymbol)}
                 </Text>
                 <Text style={styles.kpiSub}>
@@ -174,8 +188,8 @@ export function AnalyticsScreen() {
             </View>
 
             <View style={styles.gridRow}>
-              <View style={[styles.countKpiCard, { borderTopColor: COLORS.success }]}>
-                <Text style={styles.countKpiValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>
+              <View style={[styles.countKpiCard, { borderTopColor: COLORS.primary }]}>
+                <Text style={[styles.countKpiValue, { color: COLORS.primary }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>
                   {dailyStats.paidBorrowerCount}
                 </Text>
                 <Text style={styles.countKpiLabel} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.78}>
@@ -197,9 +211,9 @@ export function AnalyticsScreen() {
                 </Text>
               </View>
 
-              <View style={[styles.countKpiCard, { borderTopColor: COLORS.warning }]}>
+              <View style={[styles.countKpiCard, { borderTopColor: COLORS.primary }]}>
                 <Text
-                  style={[styles.countKpiValue, { color: COLORS.warning }]}
+                  style={[styles.countKpiValue, { color: COLORS.primary }]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
                   minimumFontScale={0.78}
@@ -284,7 +298,18 @@ export function AnalyticsScreen() {
           >
             <Ionicons name="chevron-back" size={20} color={COLORS.primary} />
           </TouchableOpacity>
-          <Text style={styles.navLabel}>{selectedWindow.label}</Text>
+          {granularity === 'MONTH' || granularity === 'YEAR' ? (
+            <TouchableOpacity
+              style={styles.calendarCenterBtn}
+              onPress={() => setPeriodPickerVisible(true)}
+            >
+              <Ionicons name="calendar-outline" size={18} color={COLORS.primary} />
+              <Text style={styles.navLabel}>{selectedWindow.label}</Text>
+              <Ionicons name="chevron-down" size={16} color={COLORS.textMuted} />
+            </TouchableOpacity>
+          ) : (
+            <Text style={styles.navLabel}>{selectedWindow.label}</Text>
+          )}
           <TouchableOpacity
             style={styles.navArrow}
             onPress={() => setOffset((prev) => prev + 1)}
@@ -296,9 +321,9 @@ export function AnalyticsScreen() {
 
       <View style={styles.kpiGrid}>
         <View style={styles.gridRow}>
-          <View style={[styles.kpiCard, { borderLeftColor: COLORS.accent }]}>
+          <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
             <Text style={styles.kpiLabel}>{t.analytics.totalGiven}</Text>
-            <Text style={styles.kpiValue}>
+            <Text style={[styles.kpiValue, { color: COLORS.primary }]}>
               {formatCurrency(stats.totalGiven, settings.currencySymbol)}
             </Text>
             <Text style={styles.kpiSub}>
@@ -314,23 +339,15 @@ export function AnalyticsScreen() {
         </View>
 
         <View style={styles.gridRow}>
-          <View style={[styles.kpiCard, { borderLeftColor: COLORS.success }]}>
+          <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
             <Text style={styles.kpiLabel}>{t.analytics.totalProfit}</Text>
-            <Text style={[styles.kpiValue, { color: COLORS.success }]}>
+            <Text style={[styles.kpiValue, { color: COLORS.primary }]}>
               {formatCurrency(stats.totalProfit, settings.currencySymbol)}
             </Text>
           </View>
-          <View style={[styles.kpiCard, { borderLeftColor: COLORS.warning }]}>
+          <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
             <Text style={styles.kpiLabel}>{t.analytics.netCashFlow}</Text>
-            <Text
-              style={[
-                styles.kpiValue,
-                {
-                  color:
-                    stats.netCashFlow >= 0 ? COLORS.success : COLORS.warning,
-                },
-              ]}
-            >
+            <Text style={[styles.kpiValue, { color: COLORS.primary }]}>
               {formatCurrency(stats.netCashFlow, settings.currencySymbol)}
             </Text>
           </View>
@@ -458,6 +475,15 @@ export function AnalyticsScreen() {
         </View>
         <Text style={styles.noteText}>{t.analytics.profitNote}</Text>
       </View>
+
+      <CalendarPickerModal
+        visible={periodPickerVisible}
+        mode={granularity === 'YEAR' ? 'year' : 'month'}
+        selectedIsoDate={selectedWindow.startIso}
+        onSelectMonthYear={handlePickPeriodMonth}
+        onSelectYear={handlePickPeriodYear}
+        onClose={() => setPeriodPickerVisible(false)}
+      />
         </>
       )}
     </ScrollView>

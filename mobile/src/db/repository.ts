@@ -23,6 +23,7 @@ import {
   computeLoanProgress,
   computeMonthlyLoanProgress,
   getLoanOutstandingAmount,
+  parseDayDefaultsJson,
 } from '../utils/loanMath';
 import { SCHEMA_VERSION } from './schema';
 import { getDb } from './sqlite';
@@ -34,13 +35,16 @@ interface SettingsRow {
   default_upfront_cut_percent: number;
   default_weekly_rate_percent: number;
   default_target_weeks: number;
+  day_defaults_json: string;
   pin_enabled: number;
   pin_hash: string | null;
   biometric_enabled: number;
   backup_server_url: string;
+  backup_email: string;
   sync_secret: string;
   device_id: string;
   last_backup_at: string | null;
+  last_local_change_at: string | null;
 }
 
 interface BorrowerRow {
@@ -106,13 +110,16 @@ function mapSettings(row: SettingsRow): AppSettings {
     defaultUpfrontCutPercent: Number(row.default_upfront_cut_percent ?? 5),
     defaultWeeklyRatePercent: Number(row.default_weekly_rate_percent ?? 12.5),
     defaultTargetWeeks: Number(row.default_target_weeks ?? 10),
+    dayDefaults: parseDayDefaultsJson(row.day_defaults_json),
     pinEnabled: Boolean(row.pin_enabled),
     pinHash: row.pin_hash || null,
     biometricEnabled: Boolean(row.biometric_enabled),
     backupServerUrl: row.backup_server_url || 'http://192.168.1.10:4000',
+    backupEmail: (row.backup_email || '').trim().toLowerCase(),
     syncSecret: row.sync_secret || '',
     deviceId: row.device_id || 'default-financier',
     lastBackupAt: row.last_backup_at || null,
+    lastLocalChangeAt: row.last_local_change_at || null,
   };
 }
 
@@ -195,12 +202,45 @@ export async function getSettings(): Promise<AppSettings> {
   return mapSettings(row);
 }
 
+const NON_DATA_SETTING_KEYS = new Set<keyof AppSettings>([
+  'backupServerUrl',
+  'backupEmail',
+  'syncSecret',
+  'deviceId',
+  'lastBackupAt',
+  'lastLocalChangeAt',
+]);
+
+async function touchLocalDataChange(): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    'UPDATE app_settings SET last_local_change_at = ? WHERE id = 1',
+    [new Date().toISOString()]
+  );
+}
+
 export async function updateSettings(
   patch: Partial<AppSettings>
 ): Promise<AppSettings> {
   const db = await getDb();
   const current = await getSettings();
-  const merged: AppSettings = { ...current, ...patch };
+  const normalizedPatch: Partial<AppSettings> = { ...patch };
+  if (normalizedPatch.backupEmail !== undefined) {
+    normalizedPatch.backupEmail = normalizedPatch.backupEmail.trim().toLowerCase();
+  }
+  const merged: AppSettings = { ...current, ...normalizedPatch };
+
+  const hasAppDataEdit = (Object.keys(normalizedPatch) as (keyof AppSettings)[]).some(
+    (k) => !NON_DATA_SETTING_KEYS.has(k)
+  );
+  const emailChanged =
+    normalizedPatch.backupEmail !== undefined &&
+    normalizedPatch.backupEmail !== current.backupEmail;
+
+  let nextLastLocalChangeAt = merged.lastLocalChangeAt;
+  if (normalizedPatch.lastLocalChangeAt === undefined && (hasAppDataEdit || emailChanged)) {
+    nextLastLocalChangeAt = new Date().toISOString();
+  }
 
   await db.runAsync(
     `UPDATE app_settings SET
@@ -210,13 +250,16 @@ export async function updateSettings(
       default_upfront_cut_percent = ?,
       default_weekly_rate_percent = ?,
       default_target_weeks = ?,
+      day_defaults_json = ?,
       pin_enabled = ?,
       pin_hash = ?,
       biometric_enabled = ?,
       backup_server_url = ?,
+      backup_email = ?,
       sync_secret = ?,
       device_id = ?,
-      last_backup_at = ?
+      last_backup_at = ?,
+      last_local_change_at = ?
      WHERE id = 1`,
     [
       merged.language,
@@ -225,13 +268,16 @@ export async function updateSettings(
       merged.defaultUpfrontCutPercent,
       merged.defaultWeeklyRatePercent,
       merged.defaultTargetWeeks,
+      JSON.stringify(parseDayDefaultsJson(merged.dayDefaults)),
       merged.pinEnabled ? 1 : 0,
       merged.pinHash,
       merged.biometricEnabled ? 1 : 0,
       merged.backupServerUrl,
+      merged.backupEmail,
       merged.syncSecret,
       merged.deviceId,
       merged.lastBackupAt,
+      nextLastLocalChangeAt,
     ]
   );
 
@@ -315,6 +361,7 @@ export async function upsertBorrower(input: {
 
   const saved = await getBorrowerById(id);
   if (!saved) throw new Error('Failed to save borrower.');
+  await touchLocalDataChange();
   return saved;
 }
 
@@ -338,11 +385,13 @@ export async function changeBorrowerCollectionDay(
       [newDay, now, borrowerId]
     );
   });
+  await touchLocalDataChange();
 }
 
 export async function deleteBorrower(id: string): Promise<void> {
   const db = await getDb();
   await db.runAsync('DELETE FROM borrowers WHERE id = ?', [id]);
+  await touchLocalDataChange();
 }
 
 export async function listLoans(borrowerId?: string): Promise<Loan[]> {
@@ -623,6 +672,7 @@ export async function createLoanWithOptionalSettlement(
 
   const created = await getLoanById(newLoanId);
   if (!created) throw new Error('Failed to create loan.');
+  await touchLocalDataChange();
   return created;
 }
 
@@ -754,6 +804,7 @@ export async function updateLoan(input: UpdateLoanInput): Promise<Loan> {
 
   const updated = await getLoanById(loan.id);
   if (!updated) throw new Error('Failed to load updated loan.');
+  await touchLocalDataChange();
   return updated;
 }
 
@@ -815,6 +866,7 @@ export async function recordLoanPaymentOrSkip(input: {
     );
     await recomputeLoanTotals(loan.id);
   });
+  await touchLocalDataChange();
 }
 
 export async function updateTransaction(input: {
@@ -888,6 +940,7 @@ export async function updateTransaction(input: {
     );
     await recomputeLoanTotals(loan.id);
   });
+  await touchLocalDataChange();
 }
 
 export async function deleteTransaction(txId: string): Promise<void> {
@@ -905,11 +958,13 @@ export async function deleteTransaction(txId: string): Promise<void> {
     await db.runAsync('DELETE FROM transactions WHERE id = ?', [txId]);
     await recomputeLoanTotals(row.loan_id);
   });
+  await touchLocalDataChange();
 }
 
 export async function deleteLoan(loanId: string): Promise<void> {
   const db = await getDb();
   await db.runAsync('DELETE FROM loans WHERE id = ?', [loanId]);
+  await touchLocalDataChange();
 }
 
 export async function computeDashboardMetrics(
@@ -922,6 +977,8 @@ export async function computeDashboardMetrics(
   const todayDom = new Date().getDate();
 
   let activeLoanCount = 0;
+  let totalRequestedActive = 0;
+  let totalUpfrontCutActive = 0;
   let totalDisbursedActive = 0;
   let totalNetCashHandedActive = 0;
   let totalPayableActive = 0;
@@ -938,6 +995,8 @@ export async function computeDashboardMetrics(
 
     if (loan.status === 'ACTIVE') {
       activeLoanCount += 1;
+      totalRequestedActive = roundMoney(totalRequestedActive + loan.requestedAmount);
+      totalUpfrontCutActive = roundMoney(totalUpfrontCutActive + loan.upfrontDeduction);
       totalDisbursedActive = roundMoney(totalDisbursedActive + loan.disbursedAmount);
       totalNetCashHandedActive = roundMoney(totalNetCashHandedActive + loan.netCashHanded);
       totalCollectedActive = roundMoney(totalCollectedActive + loan.totalPaid);
@@ -986,6 +1045,8 @@ export async function computeDashboardMetrics(
   return {
     activeLoanCount,
     borrowerCount: borrowers.length,
+    totalRequestedActive,
+    totalUpfrontCutActive,
     totalDisbursedActive,
     totalNetCashHandedActive,
     totalPayableActive,
@@ -1008,6 +1069,8 @@ export async function exportFullBackupPayload(note = ''): Promise<BackupPayload>
   ]);
 
   return {
+    email: settings.backupEmail,
+    legacyDeviceId: settings.deviceId,
     deviceId: settings.deviceId,
     appVersion: '1.0.0',
     schemaVersion: SCHEMA_VERSION,
@@ -1021,6 +1084,7 @@ export async function exportFullBackupPayload(note = ''): Promise<BackupPayload>
         defaultUpfrontCutPercent: settings.defaultUpfrontCutPercent,
         defaultWeeklyRatePercent: settings.defaultWeeklyRatePercent,
         defaultTargetWeeks: settings.defaultTargetWeeks,
+        dayDefaults: settings.dayDefaults,
         pinEnabled: settings.pinEnabled,
         pinHash: settings.pinHash,
         biometricEnabled: settings.biometricEnabled,
@@ -1127,6 +1191,8 @@ export async function restoreFromBackupPayload(
 
     if (settings && typeof settings === 'object') {
       const lang: AppLanguage = settings.language === 'ta' ? 'ta' : 'en';
+      const restoredDayDefaults = parseDayDefaultsJson(settings.dayDefaults);
+      const restoredAt = new Date().toISOString();
       await db.runAsync(
         `UPDATE app_settings SET
           language = ?,
@@ -1135,7 +1201,9 @@ export async function restoreFromBackupPayload(
           default_upfront_cut_percent = COALESCE(?, default_upfront_cut_percent),
           default_weekly_rate_percent = COALESCE(?, default_weekly_rate_percent),
           default_target_weeks = COALESCE(?, default_target_weeks),
-          last_backup_at = ?
+          day_defaults_json = ?,
+          last_backup_at = ?,
+          last_local_change_at = ?
          WHERE id = 1`,
         [
           lang,
@@ -1144,8 +1212,16 @@ export async function restoreFromBackupPayload(
           settings.defaultUpfrontCutPercent ?? null,
           settings.defaultWeeklyRatePercent ?? null,
           settings.defaultTargetWeeks ?? null,
-          new Date().toISOString(),
+          JSON.stringify(restoredDayDefaults),
+          restoredAt,
+          restoredAt,
         ]
+      );
+    } else {
+      const restoredAt = new Date().toISOString();
+      await db.runAsync(
+        'UPDATE app_settings SET last_backup_at = ?, last_local_change_at = ? WHERE id = 1',
+        [restoredAt, restoredAt]
       );
     }
   });

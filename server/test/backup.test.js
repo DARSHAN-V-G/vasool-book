@@ -4,6 +4,20 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { createApp } from '../src/app.js';
 
+function matchesOwner(snapshot, ownerOrId) {
+  if (typeof ownerOrId === 'string') {
+    return snapshot.email === ownerOrId || snapshot.deviceId === ownerOrId;
+  }
+  const email = ownerOrId?.email || '';
+  const deviceId = ownerOrId?.deviceId || '';
+  if (email && deviceId) {
+    return snapshot.email === email || snapshot.deviceId === deviceId;
+  }
+  if (email) return snapshot.email === email;
+  if (deviceId) return snapshot.deviceId === deviceId;
+  return false;
+}
+
 function createInMemoryRepository() {
   const store = [];
   let seq = 1;
@@ -18,11 +32,23 @@ function createInMemoryRepository() {
       store.unshift(doc);
       return doc;
     },
-    async getLatestSnapshot(deviceId) {
-      return store.find((s) => s.deviceId === deviceId) || null;
+    async claimLegacySnapshots({ email, deviceId }) {
+      let matchedCount = 0;
+      let modifiedCount = 0;
+      for (const doc of store) {
+        if (doc.deviceId === deviceId && !doc.email) {
+          matchedCount += 1;
+          doc.email = email;
+          modifiedCount += 1;
+        }
+      }
+      return { matchedCount, modifiedCount };
     },
-    async listSnapshots(deviceId, limit = 20) {
-      return store.filter((s) => s.deviceId === deviceId).slice(0, limit);
+    async getLatestSnapshot(owner) {
+      return store.find((s) => matchesOwner(s, owner)) || null;
+    },
+    async listSnapshots(owner, limit = 20) {
+      return store.filter((s) => matchesOwner(s, owner)).slice(0, limit);
     },
     async getSnapshotById(id) {
       return store.find((s) => s._id === id) || null;
@@ -92,7 +118,8 @@ test('health endpoint returns ok', async () => {
   const repository = createInMemoryRepository();
   const app = createApp({
     repository,
-    syncSecret: '',
+    googleClientId: 'test-web-client-id',
+    tokenSecret: 'test-session-secret',
     getDbStatus: () => 'in-memory-test',
   });
 
@@ -100,25 +127,72 @@ test('health endpoint returns ok', async () => {
   assert.equal(res.status, 200);
   assert.equal(res.json.ok, true);
   assert.equal(res.json.database, 'in-memory-test');
+  assert.equal(res.json.googleAuthConfigured, true);
 });
 
-test('backup upload, Tamil UTF-8 preservation, stats, history, and restore round-trip', async () => {
+test('Google OAuth login, bearer protection, snapshot isolation, Tamil UTF-8, and legacy claim', async () => {
   const repository = createInMemoryRepository();
   const app = createApp({
     repository,
-    syncSecret: 'my-secret-key',
+    googleClientId: 'test-web-client-id',
+    tokenSecret: 'test-session-secret',
+    verifyGoogleToken: async (idToken) => {
+      if (idToken === 'valid-owner-token') {
+        return { email: 'Owner@Gmail.COM', sub: 'google-1', name: 'Owner' };
+      }
+      if (idToken === 'valid-other-token') {
+        return { email: 'intruder@gmail.com', sub: 'google-2', name: 'Other' };
+      }
+      throw new Error('Invalid token');
+    },
     getDbStatus: () => 'in-memory-test',
   });
 
-  // Missing sync key should be rejected
-  const unauth = await invokeApp(app, {
+  // Unauthenticated access must fail
+  const unauthRes = await invokeApp(app, {
     method: 'GET',
-    url: '/api/backup/latest?deviceId=dev1',
+    url: '/api/backup/latest',
   });
-  assert.equal(unauth.status, 401);
+  assert.equal(unauthRes.status, 401);
+
+  // Invalid Google token rejected
+  const badAuthRes = await invokeApp(app, {
+    method: 'POST',
+    url: '/api/auth/google',
+    body: { idToken: 'bad-token' },
+  });
+  assert.equal(badAuthRes.status, 401);
+
+  // Valid Google sign-in returns session token
+  const authRes = await invokeApp(app, {
+    method: 'POST',
+    url: '/api/auth/google',
+    body: { idToken: 'valid-owner-token' },
+  });
+  assert.equal(authRes.status, 200);
+  assert.equal(authRes.json.user.email, 'owner@gmail.com');
+  const ownerToken = authRes.json.token;
+
+  const otherAuthRes = await invokeApp(app, {
+    method: 'POST',
+    url: '/api/auth/google',
+    body: { idToken: 'valid-other-token' },
+  });
+  const otherToken = otherAuthRes.json.token;
+
+  // Legacy deviceId snapshot stored prior to email migration
+  await repository.createSnapshot({
+    deviceId: 'financier-old-phone',
+    email: '',
+    clientTimestamp: '2026-11-30T10:00:00.000Z',
+    note: 'Legacy snapshot',
+    stats: { borrowerCount: 1, activeLoanCount: 1, totalLoanCount: 1, transactionCount: 0, totalOutstanding: 5000 },
+    data: { settings: {}, borrowers: [{ id: 'b0', name: 'Old' }], loans: [], transactions: [] },
+  });
 
   const payload = {
-    deviceId: 'financier-phone-1',
+    email: 'spoofed-someone-else@gmail.com', // server must bind to verified Google token email
+    legacyDeviceId: 'financier-old-phone',
     appVersion: '1.0.0',
     clientTimestamp: '2026-12-01T14:00:00.000Z',
     note: 'ஞாயிறு வசூல் backup',
@@ -161,19 +235,21 @@ test('backup upload, Tamil UTF-8 preservation, stats, history, and restore round
   const postRes = await invokeApp(app, {
     method: 'POST',
     url: '/api/backup',
-    headers: { 'x-sync-key': 'my-secret-key' },
+    headers: { authorization: `Bearer ${ownerToken}` },
     body: payload,
   });
 
   assert.equal(postRes.status, 201);
+  assert.equal(postRes.json.snapshot.email, 'owner@gmail.com');
+  assert.equal(postRes.json.claimedLegacyCount, 1);
   assert.equal(postRes.json.snapshot.stats.borrowerCount, 1);
   assert.equal(postRes.json.snapshot.stats.activeLoanCount, 2);
   assert.equal(postRes.json.snapshot.stats.totalOutstanding, 70000);
 
   const latestRes = await invokeApp(app, {
     method: 'GET',
-    url: '/api/backup/latest?deviceId=financier-phone-1',
-    headers: { 'x-sync-key': 'my-secret-key' },
+    url: '/api/backup/latest',
+    headers: { authorization: `Bearer ${ownerToken}` },
   });
   assert.equal(latestRes.status, 200);
   assert.equal(latestRes.json.snapshot.data.borrowers[0].name, 'ரவி குமார்');
@@ -181,9 +257,60 @@ test('backup upload, Tamil UTF-8 preservation, stats, history, and restore round
 
   const histRes = await invokeApp(app, {
     method: 'GET',
-    url: '/api/backup/history?deviceId=financier-phone-1',
-    headers: { 'x-sync-key': 'my-secret-key' },
+    url: '/api/backup/history',
+    headers: { authorization: `Bearer ${ownerToken}` },
   });
   assert.equal(histRes.status, 200);
-  assert.equal(histRes.json.history.length, 1);
+  assert.equal(histRes.json.history.length, 2);
+
+  // Another Google user cannot fetch owner's snapshot even knowing its ID
+  const crossUserRes = await invokeApp(app, {
+    method: 'GET',
+    url: `/api/backup/${postRes.json.snapshot.id}`,
+    headers: { authorization: `Bearer ${otherToken}` },
+  });
+  assert.equal(crossUserRes.status, 403);
+});
+
+test('explicit claim-legacy endpoint links deviceId backups to authenticated Google email', async () => {
+  const repository = createInMemoryRepository();
+  const app = createApp({
+    repository,
+    googleClientId: 'test-web-client-id',
+    tokenSecret: 'test-session-secret',
+    verifyGoogleToken: async () => ({ email: 'financier@test.in', sub: 'g-99', name: 'F' }),
+    getDbStatus: () => 'in-memory-test',
+  });
+
+  const authRes = await invokeApp(app, {
+    method: 'POST',
+    url: '/api/auth/google',
+    body: { idToken: 'any-valid' },
+  });
+  const token = authRes.json.token;
+
+  await repository.createSnapshot({
+    deviceId: 'default-financier',
+    email: '',
+    clientTimestamp: '2026-11-29T08:00:00.000Z',
+    stats: {},
+    data: { settings: {}, borrowers: [], loans: [], transactions: [] },
+  });
+
+  const claimRes = await invokeApp(app, {
+    method: 'POST',
+    url: '/api/backup/claim-legacy',
+    headers: { authorization: `Bearer ${token}` },
+    body: { deviceId: 'default-financier' },
+  });
+  assert.equal(claimRes.status, 200);
+  assert.equal(claimRes.json.modifiedCount, 1);
+
+  const latestRes = await invokeApp(app, {
+    method: 'GET',
+    url: '/api/backup/latest',
+    headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal(latestRes.status, 200);
+  assert.equal(latestRes.json.snapshot.deviceId, 'default-financier');
 });

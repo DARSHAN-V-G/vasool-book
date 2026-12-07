@@ -1,4 +1,7 @@
 import {
+  AppSettings,
+  DayDefaultsMap,
+  DayLoanDefaults,
   Loan,
   LoanProgress,
   LoanTransaction,
@@ -12,6 +15,7 @@ import {
   parseIsoDate,
   roundMoney,
   toIsoDate,
+  WEEKDAY_INDICES,
 } from './format';
 
 export interface LoanPresetInput {
@@ -37,6 +41,73 @@ export interface TopUpCalculation {
   totalDeductedFromRequested: number; // upfrontDeduction + settledOldBalance
   netCashHanded: number; // disbursedAmount - settledOldBalance
   exceedsDisbursed: boolean;
+}
+
+export function parseDayDefaultsJson(raw: unknown): DayDefaultsMap {
+  let source: unknown = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return {};
+    try {
+      source = JSON.parse(trimmed);
+    } catch {
+      return {};
+    }
+  }
+  if (!source || typeof source !== 'object' || Array.isArray(source)) {
+    return {};
+  }
+  const result: DayDefaultsMap = {};
+  for (const day of [0, 1, 2, 3, 4, 5, 6] as WeekdayIndex[]) {
+    const entry = (source as Record<string, unknown>)[String(day)];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const obj = entry as Record<string, unknown>;
+    const cut = Number(obj.upfrontCutPercent);
+    const rate = Number(obj.weeklyRatePercent);
+    const weeks = Number(obj.targetWeeks);
+    if (
+      Number.isFinite(cut) &&
+      Number.isFinite(rate) &&
+      Number.isFinite(weeks)
+    ) {
+      result[day] = {
+        upfrontCutPercent: Math.max(0, cut),
+        weeklyRatePercent: Math.max(0.1, rate),
+        targetWeeks: Math.max(1, Math.round(weeks)),
+      };
+    }
+  }
+  return result;
+}
+
+export function getDayLoanDefaults(
+  settings: Pick<
+    AppSettings,
+    | 'defaultUpfrontCutPercent'
+    | 'defaultWeeklyRatePercent'
+    | 'defaultTargetWeeks'
+    | 'dayDefaults'
+  >,
+  day: WeekdayIndex
+): DayLoanDefaults {
+  const custom = settings.dayDefaults?.[day];
+  return {
+    upfrontCutPercent:
+      typeof custom?.upfrontCutPercent === 'number' &&
+      Number.isFinite(custom.upfrontCutPercent)
+        ? Math.max(0, custom.upfrontCutPercent)
+        : settings.defaultUpfrontCutPercent,
+    weeklyRatePercent:
+      typeof custom?.weeklyRatePercent === 'number' &&
+      Number.isFinite(custom.weeklyRatePercent)
+        ? Math.max(0.1, custom.weeklyRatePercent)
+        : settings.defaultWeeklyRatePercent,
+    targetWeeks:
+      typeof custom?.targetWeeks === 'number' &&
+      Number.isFinite(custom.targetWeeks)
+        ? Math.max(1, Math.round(custom.targetWeeks))
+        : settings.defaultTargetWeeks,
+  };
 }
 
 /**
@@ -339,5 +410,77 @@ export function computeMonthlyLoanProgress(
     thisMonthStatus,
     missedCount,
     paymentCount,
+  };
+}
+
+export interface WeekdayLoanSummaryRow {
+  day: WeekdayIndex;
+  loanCount: number;
+  requestedTotal: number;
+  disbursedTotal: number;
+  upfrontCutTotal: number;
+  remainingTotal: number;
+}
+
+export interface WeekdayLoanSummary {
+  rows: WeekdayLoanSummaryRow[];
+  totalLoans: number;
+  totalRequested: number;
+  totalDisbursed: number;
+  totalUpfrontCut: number;
+  totalRemaining: number;
+}
+
+/**
+ * Summarize all currently ACTIVE weekly loans grouped across all 7 weekdays (0..6).
+ * Monthly interest and non-active (completed/settled) loans are excluded.
+ */
+export function computeWeeklySummaryByDay(loans: Loan[]): WeekdayLoanSummary {
+  const byDay = new Map<WeekdayIndex, WeekdayLoanSummaryRow>();
+  for (const day of WEEKDAY_INDICES) {
+    byDay.set(day, {
+      day,
+      loanCount: 0,
+      requestedTotal: 0,
+      disbursedTotal: 0,
+      upfrontCutTotal: 0,
+      remainingTotal: 0,
+    });
+  }
+
+  let totalLoans = 0;
+  let totalRequested = 0;
+  let totalDisbursed = 0;
+  let totalUpfrontCut = 0;
+  let totalRemaining = 0;
+
+  for (const loan of loans) {
+    if (loan.status !== 'ACTIVE' || loan.loanType === 'MONTHLY_INTEREST') {
+      continue;
+    }
+    const row = byDay.get(loan.collectionDay);
+    if (!row) continue;
+
+    const rem = Math.max(0, roundMoney(loan.totalPayable - loan.totalPaid));
+    row.loanCount += 1;
+    row.requestedTotal = roundMoney(row.requestedTotal + loan.requestedAmount);
+    row.disbursedTotal = roundMoney(row.disbursedTotal + loan.disbursedAmount);
+    row.upfrontCutTotal = roundMoney(row.upfrontCutTotal + loan.upfrontDeduction);
+    row.remainingTotal = roundMoney(row.remainingTotal + rem);
+
+    totalLoans += 1;
+    totalRequested = roundMoney(totalRequested + loan.requestedAmount);
+    totalDisbursed = roundMoney(totalDisbursed + loan.disbursedAmount);
+    totalUpfrontCut = roundMoney(totalUpfrontCut + loan.upfrontDeduction);
+    totalRemaining = roundMoney(totalRemaining + rem);
+  }
+
+  return {
+    rows: WEEKDAY_INDICES.map((day) => byDay.get(day)!),
+    totalLoans,
+    totalRequested,
+    totalDisbursed,
+    totalUpfrontCut,
+    totalRemaining,
   };
 }

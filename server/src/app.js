@@ -1,9 +1,16 @@
 import cors from 'cors';
 import express from 'express';
-import { requireSyncSecret } from './middleware/auth.js';
+import { requireAuthSession } from './middleware/auth.js';
+import { createAuthRouter } from './routes/authRoutes.js';
 import { createBackupRouter } from './routes/backupRoutes.js';
 
-export function createApp({ repository, syncSecret = '', getDbStatus = () => 'connected' }) {
+export function createApp({
+  repository,
+  googleClientId = process.env.GOOGLE_CLIENT_ID || '',
+  tokenSecret = process.env.AUTH_TOKEN_SECRET || '',
+  verifyGoogleToken = null,
+  getDbStatus = () => 'connected',
+}) {
   const app = express();
 
   app.use(cors());
@@ -14,11 +21,21 @@ export function createApp({ repository, syncSecret = '', getDbStatus = () => 'co
       ok: true,
       service: 'financier-backup-server',
       database: getDbStatus(),
+      googleAuthConfigured: Boolean(String(googleClientId || '').trim()),
       timestamp: new Date().toISOString(),
     });
   });
 
-  app.use('/api/backup', requireSyncSecret(syncSecret), createBackupRouter(repository));
+  app.use(
+    '/api/auth',
+    createAuthRouter({ googleClientId, tokenSecret, verifyGoogleToken })
+  );
+
+  app.use(
+    '/api/backup',
+    requireAuthSession(tokenSecret),
+    createBackupRouter(repository)
+  );
 
   app.use((err, req, res, _next) => {
     console.error('[Server Error]', err);

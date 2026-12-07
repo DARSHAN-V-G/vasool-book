@@ -27,8 +27,11 @@ import {
   calculateTopUpDisbursement,
   computeLoanProgress,
   computeMonthlyLoanProgress,
+  computeWeeklySummaryByDay,
+  getDayLoanDefaults,
   getFirstDueDate,
   getFirstMonthlyDueDate,
+  parseDayDefaultsJson,
 } from '../loanMath';
 import { buildCollectionSheetSections } from '../sheetMath';
 
@@ -608,4 +611,97 @@ test('parsePhoneNumbers and serializePhoneNumbers handle single, multiple, empty
     '9876543210, 9123456780'
   );
   assert.equal(serializePhoneNumbers(['', '   ']), '');
+});
+
+test('per-day loan defaults keep other days isolated and restore cleanly from old or new backups', () => {
+  const parsed = parseDayDefaultsJson({
+    '2': { upfrontCutPercent: 0, weeklyRatePercent: 10, targetWeeks: 12 },
+    invalid: { foo: 1 },
+  });
+  assert.deepEqual(parsed, {
+    2: { upfrontCutPercent: 0, weeklyRatePercent: 10, targetWeeks: 12 },
+  });
+
+  // Old backup without dayDefaults returns empty map and falls back cleanly
+  assert.deepEqual(parseDayDefaultsJson(undefined), {});
+  assert.deepEqual(parseDayDefaultsJson('not-json'), {});
+
+  const settings = {
+    defaultUpfrontCutPercent: 5,
+    defaultWeeklyRatePercent: 12.5,
+    defaultTargetWeeks: 10,
+    dayDefaults: parsed,
+  };
+
+  assert.deepEqual(getDayLoanDefaults(settings, 2), {
+    upfrontCutPercent: 0,
+    weeklyRatePercent: 10,
+    targetWeeks: 12,
+  });
+  assert.deepEqual(getDayLoanDefaults(settings, 4), {
+    upfrontCutPercent: 5,
+    weeklyRatePercent: 12.5,
+    targetWeeks: 10,
+  });
+});
+
+test('computeWeeklySummaryByDay sums active weekly loans for all 7 days and excludes monthly or closed loans', () => {
+  const monLoan1 = makeWeeklyLoan({
+    id: 'w_mon1',
+    collectionDay: 1 as const,
+    requestedAmount: 10000,
+    upfrontDeduction: 500,
+    disbursedAmount: 9500,
+    totalPayable: 12500,
+    totalPaid: 2500,
+  });
+  const monLoan2 = makeWeeklyLoan({
+    id: 'w_mon2',
+    collectionDay: 1 as const,
+    requestedAmount: 20000,
+    upfrontDeduction: 1000,
+    disbursedAmount: 19000,
+    totalPayable: 25000,
+    totalPaid: 0,
+  });
+  const friClosed = makeWeeklyLoan({
+    id: 'w_fri_closed',
+    collectionDay: 5 as const,
+    status: 'COMPLETED',
+    requestedAmount: 10000,
+    disbursedAmount: 9500,
+    totalPayable: 12500,
+    totalPaid: 12500,
+  });
+  const monMonthly = makeWeeklyLoan({
+    id: 'm_mon',
+    loanType: 'MONTHLY_INTEREST' as const,
+    collectionDay: 1 as const,
+    requestedAmount: 50000,
+    disbursedAmount: 50000,
+    totalPayable: 50000,
+    totalPaid: 0,
+  });
+
+  const summary = computeWeeklySummaryByDay([
+    monLoan1,
+    monLoan2,
+    friClosed,
+    monMonthly,
+  ] as never);
+
+  assert.equal(summary.rows.length, 7);
+  const monday = summary.rows.find((r) => r.day === 1)!;
+  assert.equal(monday.loanCount, 2);
+  assert.equal(monday.requestedTotal, 30000);
+  assert.equal(monday.upfrontCutTotal, 1500);
+  assert.equal(monday.disbursedTotal, 28500);
+  assert.equal(monday.remainingTotal, 35000);
+
+  const friday = summary.rows.find((r) => r.day === 5)!;
+  assert.equal(friday.loanCount, 0);
+  assert.equal(summary.totalLoans, 2);
+  assert.equal(summary.totalRequested, 30000);
+  assert.equal(summary.totalDisbursed, 28500);
+  assert.equal(summary.totalRemaining, 35000);
 });

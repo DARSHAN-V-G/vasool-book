@@ -45,6 +45,7 @@ export function BorrowerDetailScreen() {
   const [showNewLoanModal, setShowNewLoanModal] = useState(false);
   const [editingLoan, setEditingLoan] = useState<Loan | null>(null);
   const [collectingLoan, setCollectingLoan] = useState<Loan | null>(null);
+  const [showCut, setShowCut] = useState(false);
 
   const borrower = useMemo(
     () => borrowers.find((b) => b.id === borrowerId) || null,
@@ -238,9 +239,9 @@ export function BorrowerDetailScreen() {
 
         <View style={styles.loanGrid}>
           <View style={styles.loanCell}>
-            <Text style={styles.cellLabel}>{t.borrowerDetail.givenAmount}</Text>
+            <Text style={styles.cellLabel}>{t.borrowerDetail.requestedAmount}</Text>
             <Text style={styles.cellValue}>
-              {formatCurrency(loan.disbursedAmount, settings.currencySymbol)}
+              {formatCurrency(loan.requestedAmount, settings.currencySymbol)}
             </Text>
           </View>
           <View style={styles.loanCell}>
@@ -269,12 +270,25 @@ export function BorrowerDetailScreen() {
           </View>
         </View>
 
+        {showCut && (
+          <Text style={styles.cutInfoNote}>
+            {t.loanDetail.upfrontCut}:{' '}
+            {formatCurrency(loan.upfrontDeduction, settings.currencySymbol)} ·{' '}
+            {t.loanDetail.cashGiven}:{' '}
+            {formatCurrency(loan.disbursedAmount, settings.currencySymbol)}
+          </Text>
+        )}
+
         {loan.settledOldBalance > 0 && (
           <Text style={styles.settledNote}>
             {t.borrowerDetail.settledOld}:{' '}
-            {formatCurrency(loan.settledOldBalance, settings.currencySymbol)} ·{' '}
-            {t.borrowerDetail.netCashHanded}:{' '}
-            {formatCurrency(loan.netCashHanded, settings.currencySymbol)}
+            {formatCurrency(loan.settledOldBalance, settings.currencySymbol)}
+            {showCut
+              ? ` · ${t.borrowerDetail.netCashHanded}: ${formatCurrency(
+                  loan.netCashHanded,
+                  settings.currencySymbol
+                )}`
+              : ''}
           </Text>
         )}
 
@@ -418,9 +432,27 @@ export function BorrowerDetailScreen() {
         </View>
       </View>
 
-      <Text style={styles.sectionTitle}>
-        {t.borrowerDetail.activeLoansSection} ({activeLoans.length})
-      </Text>
+      <View style={styles.sectionHeaderRow}>
+        <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>
+          {t.borrowerDetail.activeLoansSection} ({activeLoans.length})
+        </Text>
+        {borrowerLoans.length > 0 && (
+          <TouchableOpacity
+            style={[styles.showCutPill, showCut && styles.showCutPillActive]}
+            onPress={() => setShowCut((prev) => !prev)}
+            activeOpacity={0.75}
+          >
+            <Ionicons
+              name={showCut ? 'eye-off-outline' : 'eye-outline'}
+              size={14}
+              color={showCut ? COLORS.white : COLORS.primary}
+            />
+            <Text style={[styles.showCutText, showCut && styles.showCutTextActive]}>
+              {showCut ? t.common.hideCut : t.common.showCut}
+            </Text>
+          </TouchableOpacity>
+        )}
+      </View>
       {activeLoans.length === 0 ? (
         <View style={styles.emptyCard}>
           <Text style={styles.emptyText}>{t.borrowerDetail.noLoans}</Text>
@@ -632,6 +664,41 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.textPrimary,
     marginBottom: 10,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+    gap: 8,
+  },
+  showCutPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+  },
+  showCutPillActive: {
+    backgroundColor: COLORS.primary,
+  },
+  showCutText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  showCutTextActive: {
+    color: COLORS.white,
+  },
+  cutInfoNote: {
+    fontSize: 11.5,
+    color: COLORS.textSecondary,
+    fontWeight: '600',
+    marginBottom: 6,
   },
   emptyCard: {
     backgroundColor: COLORS.surface,

@@ -25,6 +25,7 @@ export function DashboardScreen() {
   const navigation = useNavigation<any>();
   const [showNewLoan, setShowNewLoan] = useState(false);
   const [showAddBorrower, setShowAddBorrower] = useState(false);
+  const [showCut, setShowCut] = useState(false);
 
   const todayDow = new Date().getDay() as WeekdayIndex;
   const borrowerMap = useMemo(
@@ -46,7 +47,7 @@ export function DashboardScreen() {
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <View style={styles.heroCard}>
         <Text style={styles.heroGreeting}>
-          {t.dashboard.todayRouteTitle} · {getWeekdayName(todayDow, settings.language)}
+          {getWeekdayName(todayDow, settings.language)}
         </Text>
         <View style={styles.heroRow}>
           <View style={styles.heroCol}>
@@ -77,7 +78,7 @@ export function DashboardScreen() {
 
         <View style={styles.gridRow}>
           <TouchableOpacity
-            style={[styles.actionBtn, { backgroundColor: COLORS.accent }]}
+            style={[styles.actionBtn, { backgroundColor: COLORS.primary }]}
             onPress={() => {
               if (borrowers.length === 0) {
                 setShowAddBorrower(true);
@@ -116,7 +117,25 @@ export function DashboardScreen() {
         </View>
       </View>
 
-      <Text style={styles.sectionTitle}>{t.dashboard.activePortfolio}</Text>
+      <View style={styles.sectionHeaderRow}>
+        <Text style={[styles.sectionTitle, { marginBottom: 0, marginTop: 0 }]}>
+          {t.dashboard.activePortfolio}
+        </Text>
+        <TouchableOpacity
+          style={[styles.showCutPill, showCut && styles.showCutPillActive]}
+          onPress={() => setShowCut((prev) => !prev)}
+          activeOpacity={0.75}
+        >
+          <Ionicons
+            name={showCut ? 'eye-off-outline' : 'eye-outline'}
+            size={14}
+            color={showCut ? COLORS.white : COLORS.primary}
+          />
+          <Text style={[styles.showCutText, showCut && styles.showCutTextActive]}>
+            {showCut ? t.common.hideCut : t.common.showCut}
+          </Text>
+        </TouchableOpacity>
+      </View>
       <View style={styles.kpiGrid}>
         <View style={styles.gridRow}>
           <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
@@ -130,24 +149,51 @@ export function DashboardScreen() {
               {formatCurrency(metrics.totalOutstandingActive, settings.currencySymbol)}
             </Text>
           </View>
-          <View style={[styles.kpiCard, { borderLeftColor: COLORS.accent }]}>
-            <Text style={styles.kpiLabel}>{t.dashboard.totalGivenActive}</Text>
+          <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
+            <Text style={styles.kpiLabel}>{t.dashboard.totalRequestedActive}</Text>
             <Text
-              style={styles.kpiValue}
+              style={[styles.kpiValue, { color: COLORS.primary }]}
               numberOfLines={1}
               adjustsFontSizeToFit
               minimumFontScale={0.75}
             >
-              {formatCurrency(metrics.totalDisbursedActive, settings.currencySymbol)}
+              {formatCurrency(metrics.totalRequestedActive, settings.currencySymbol)}
             </Text>
           </View>
         </View>
 
+        {showCut && (
+          <View style={styles.gridRow}>
+            <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
+              <Text style={styles.kpiLabel}>{t.dashboard.totalUpfrontCutActive}</Text>
+              <Text
+                style={[styles.kpiValue, { color: COLORS.primary }]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}
+              >
+                {formatCurrency(metrics.totalUpfrontCutActive, settings.currencySymbol)}
+              </Text>
+            </View>
+            <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
+              <Text style={styles.kpiLabel}>{t.dashboard.totalGivenActive}</Text>
+              <Text
+                style={[styles.kpiValue, { color: COLORS.primary }]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}
+              >
+                {formatCurrency(metrics.totalDisbursedActive, settings.currencySymbol)}
+              </Text>
+            </View>
+          </View>
+        )}
+
         <View style={styles.gridRow}>
-          <View style={[styles.kpiCard, { borderLeftColor: COLORS.success }]}>
+          <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
             <Text style={styles.kpiLabel}>{t.dashboard.totalCollectedActive}</Text>
             <Text
-              style={[styles.kpiValue, { color: COLORS.success }]}
+              style={[styles.kpiValue, { color: COLORS.primary }]}
               numberOfLines={1}
               adjustsFontSizeToFit
               minimumFontScale={0.75}
@@ -155,10 +201,10 @@ export function DashboardScreen() {
               {formatCurrency(metrics.totalCollectedActive, settings.currencySymbol)}
             </Text>
           </View>
-          <View style={[styles.kpiCard, { borderLeftColor: COLORS.warning }]}>
+          <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
             <Text style={styles.kpiLabel}>{t.dashboard.projectedProfit}</Text>
             <Text
-              style={[styles.kpiValue, { color: COLORS.warning }]}
+              style={[styles.kpiValue, { color: COLORS.primary }]}
               numberOfLines={1}
               adjustsFontSizeToFit
               minimumFontScale={0.75}
@@ -258,9 +304,11 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     padding: 18,
     marginBottom: 14,
+    borderWidth: 1,
+    borderColor: COLORS.brand,
   },
   heroGreeting: {
-    color: '#D1FAE5',
+    color: '#E0F4FE',
     fontSize: 13,
     fontWeight: '600',
     marginBottom: 10,
@@ -279,7 +327,7 @@ const styles = StyleSheet.create({
     paddingLeft: 8,
   },
   heroSubLabel: {
-    color: '#A7F3D0',
+    color: '#BAE6FD',
     fontSize: 12,
   },
   heroBig: {
@@ -325,6 +373,35 @@ const styles = StyleSheet.create({
     color: COLORS.textPrimary,
     marginBottom: 10,
     marginTop: 4,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 4,
+    marginBottom: 10,
+  },
+  showCutPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+  },
+  showCutPillActive: {
+    backgroundColor: COLORS.primary,
+  },
+  showCutText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  showCutTextActive: {
+    color: COLORS.white,
   },
   kpiGrid: {
     gap: 10,

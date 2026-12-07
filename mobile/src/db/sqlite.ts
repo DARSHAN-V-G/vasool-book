@@ -4,6 +4,28 @@ import { CREATE_TABLES_SQL } from './schema';
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
+async function ensureSettingsColumns(db: SQLite.SQLiteDatabase): Promise<void> {
+  const columns = await db.getAllAsync<{ name: string }>(
+    'PRAGMA table_info(app_settings)'
+  );
+  const names = new Set(columns.map((c) => c.name));
+  if (!names.has('day_defaults_json')) {
+    await db.execAsync(
+      "ALTER TABLE app_settings ADD COLUMN day_defaults_json TEXT NOT NULL DEFAULT '{}'"
+    );
+  }
+  if (!names.has('backup_email')) {
+    await db.execAsync(
+      "ALTER TABLE app_settings ADD COLUMN backup_email TEXT NOT NULL DEFAULT ''"
+    );
+  }
+  if (!names.has('last_local_change_at')) {
+    await db.execAsync(
+      'ALTER TABLE app_settings ADD COLUMN last_local_change_at TEXT'
+    );
+  }
+}
+
 async function ensureTransactionColumns(db: SQLite.SQLiteDatabase): Promise<void> {
   const columns = await db.getAllAsync<{ name: string }>(
     'PRAGMA table_info(transactions)'
@@ -53,6 +75,7 @@ async function ensureLoanColumns(db: SQLite.SQLiteDatabase): Promise<void> {
 async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
   const db = await SQLite.openDatabaseAsync('financier.db');
   await db.execAsync(CREATE_TABLES_SQL);
+  await ensureSettingsColumns(db);
   await ensureBorrowerColumns(db);
   await ensureLoanColumns(db);
   await ensureTransactionColumns(db);

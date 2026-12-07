@@ -1,10 +1,11 @@
+import './src/services/backgroundBackupTask';
 import { Ionicons } from '@expo/vector-icons';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { StatusBar } from 'expo-status-bar';
 import React from 'react';
-import { ActivityIndicator, StyleSheet } from 'react-native';
+import { ActivityIndicator, StyleSheet, TouchableOpacity } from 'react-native';
 import {
   SafeAreaProvider,
   SafeAreaView,
@@ -19,6 +20,7 @@ import { BorrowersScreen } from './src/screens/BorrowersScreen';
 import { CollectionSheetScreen } from './src/screens/CollectionSheetScreen';
 import { CollectionsScreen } from './src/screens/CollectionsScreen';
 import { DashboardScreen } from './src/screens/DashboardScreen';
+import { GoogleAuthScreen } from './src/screens/GoogleAuthScreen';
 import { LoanDetailScreen } from './src/screens/LoanDetailScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { COLORS } from './src/theme/colors';
@@ -100,7 +102,7 @@ function MainTabs() {
 }
 
 function AppShell() {
-  const { ready, isLocked, t } = useApp();
+  const { ready, isLocked, startupAuthComplete, t } = useApp();
 
   if (!ready) {
     return (
@@ -113,6 +115,10 @@ function AppShell() {
 
   if (isLocked) {
     return <PinLockScreen />;
+  }
+
+  if (!startupAuthComplete) {
+    return <GoogleAuthScreen />;
   }
 
   return (
@@ -159,13 +165,47 @@ function AppShell() {
   );
 }
 
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { error: Error | null }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <SafeAreaView style={styles.errorScreen}>
+          <Text style={styles.errorTitle}>Unable to start Vasool Book</Text>
+          <Text style={styles.errorBody}>{this.state.error.message}</Text>
+          <TouchableOpacity
+            style={styles.retryBtn}
+            onPress={() => this.setState({ error: null })}
+          >
+            <Text style={styles.retryBtnText}>Retry</Text>
+          </TouchableOpacity>
+        </SafeAreaView>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   return (
     <SafeAreaProvider>
-      <AppProvider>
-        <StatusBar style="dark" />
-        <AppShell />
-      </AppProvider>
+      <AppErrorBoundary>
+        <AppProvider>
+          <StatusBar style="dark" />
+          <AppShell />
+        </AppProvider>
+      </AppErrorBoundary>
     </SafeAreaProvider>
   );
 }
@@ -180,6 +220,37 @@ const styles = StyleSheet.create({
   },
   loadingText: {
     color: COLORS.textSecondary,
+    fontSize: 14,
+  },
+  errorScreen: {
+    flex: 1,
+    backgroundColor: COLORS.bg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+    gap: 12,
+  },
+  errorTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+    textAlign: 'center',
+  },
+  errorBody: {
+    fontSize: 13,
+    color: COLORS.textSecondary,
+    textAlign: 'center',
+  },
+  retryBtn: {
+    marginTop: 8,
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  retryBtnText: {
+    color: COLORS.white,
+    fontWeight: '700',
     fontSize: 14,
   },
 });

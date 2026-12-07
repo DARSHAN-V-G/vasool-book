@@ -35,6 +35,7 @@ export function LoanDetailScreen() {
   const [showCollect, setShowCollect] = useState(false);
   const [showEditLoan, setShowEditLoan] = useState(false);
   const [editingTx, setEditingTx] = useState<LoanTransaction | null>(null);
+  const [showCut, setShowCut] = useState(false);
 
   const loan = useMemo(() => loans.find((l) => l.id === loanId) || null, [loans, loanId]);
   const borrower = useMemo(
@@ -185,22 +186,42 @@ export function LoanDetailScreen() {
 
         <View style={styles.detailRow}>
           <Text style={styles.detailLbl}>{t.loanDetail.requested}</Text>
-          <Text style={styles.detailVal}>
-            {formatCurrency(loan.requestedAmount, settings.currencySymbol)}
-          </Text>
+          <View style={styles.requestedRight}>
+            <Text style={styles.detailVal}>
+              {formatCurrency(loan.requestedAmount, settings.currencySymbol)}
+            </Text>
+            <TouchableOpacity
+              style={[styles.showCutPill, showCut && styles.showCutPillActive]}
+              onPress={() => setShowCut((prev) => !prev)}
+              activeOpacity={0.75}
+            >
+              <Ionicons
+                name={showCut ? 'eye-off-outline' : 'eye-outline'}
+                size={13}
+                color={showCut ? COLORS.white : COLORS.primary}
+              />
+              <Text style={[styles.showCutText, showCut && styles.showCutTextActive]}>
+                {showCut ? t.common.hideCut : t.common.showCut}
+              </Text>
+            </TouchableOpacity>
+          </View>
         </View>
-        <View style={styles.detailRow}>
-          <Text style={styles.detailLbl}>{t.loanDetail.upfrontCut}</Text>
-          <Text style={styles.detailVal}>
-            - {formatCurrency(loan.upfrontDeduction, settings.currencySymbol)}
-          </Text>
-        </View>
-        <View style={styles.detailRow}>
-          <Text style={styles.detailLbl}>{t.loanDetail.cashGiven}</Text>
-          <Text style={styles.detailVal}>
-            {formatCurrency(loan.disbursedAmount, settings.currencySymbol)}
-          </Text>
-        </View>
+        {showCut && (
+          <>
+            <View style={styles.detailRow}>
+              <Text style={styles.detailLbl}>{t.loanDetail.upfrontCut}</Text>
+              <Text style={styles.detailVal}>
+                - {formatCurrency(loan.upfrontDeduction, settings.currencySymbol)}
+              </Text>
+            </View>
+            <View style={styles.detailRow}>
+              <Text style={styles.detailLbl}>{t.loanDetail.cashGiven}</Text>
+              <Text style={styles.detailVal}>
+                {formatCurrency(loan.disbursedAmount, settings.currencySymbol)}
+              </Text>
+            </View>
+          </>
+        )}
         {loan.settledOldBalance > 0 && (
           <>
             <View style={styles.detailRow}>
@@ -209,12 +230,14 @@ export function LoanDetailScreen() {
                 - {formatCurrency(loan.settledOldBalance, settings.currencySymbol)}
               </Text>
             </View>
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLbl}>{t.loanDetail.cashHanded}</Text>
-              <Text style={styles.detailVal}>
-                {formatCurrency(loan.netCashHanded, settings.currencySymbol)}
-              </Text>
-            </View>
+            {showCut && (
+              <View style={styles.detailRow}>
+                <Text style={styles.detailLbl}>{t.loanDetail.cashHanded}</Text>
+                <Text style={styles.detailVal}>
+                  {formatCurrency(loan.netCashHanded, settings.currencySymbol)}
+                </Text>
+              </View>
+            )}
           </>
         )}
         <View style={styles.divider} />
@@ -482,6 +505,33 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: COLORS.textPrimary,
+  },
+  requestedRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  showCutPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 12,
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+  },
+  showCutPillActive: {
+    backgroundColor: COLORS.primary,
+  },
+  showCutText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  showCutTextActive: {
+    color: COLORS.white,
   },
   divider: {
     height: 1,

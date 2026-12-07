@@ -13,6 +13,14 @@ export type TransactionType =
   | 'MISSED'
   | 'SETTLED_BY_RENEWAL';
 
+export interface DayLoanDefaults {
+  upfrontCutPercent: number;
+  weeklyRatePercent: number;
+  targetWeeks: number;
+}
+
+export type DayDefaultsMap = Partial<Record<WeekdayIndex, DayLoanDefaults>>;
+
 export interface AppSettings {
   language: AppLanguage;
   currencySymbol: string;
@@ -20,13 +28,16 @@ export interface AppSettings {
   defaultUpfrontCutPercent: number; // e.g. 5 => 9500 given on 10000
   defaultWeeklyRatePercent: number; // e.g. 12.5 => 1250/week on 10000
   defaultTargetWeeks: number; // e.g. 10 => 12500 total return
+  dayDefaults: DayDefaultsMap; // Per-weekday overrides (0..6)
   pinEnabled: boolean;
   pinHash: string | null;
   biometricEnabled: boolean;
   backupServerUrl: string;
+  backupEmail: string;
   syncSecret: string;
   deviceId: string;
   lastBackupAt: string | null;
+  lastLocalChangeAt: string | null;
 }
 
 export interface Borrower {
@@ -127,6 +138,8 @@ export interface BorrowerSummary {
 export interface DashboardMetrics {
   activeLoanCount: number;
   borrowerCount: number;
+  totalRequestedActive: number;
+  totalUpfrontCutActive: number;
   totalDisbursedActive: number;
   totalNetCashHandedActive: number;
   totalPayableActive: number;
@@ -140,7 +153,9 @@ export interface DashboardMetrics {
 }
 
 export interface BackupPayload {
-  deviceId: string;
+  email?: string;
+  legacyDeviceId?: string;
+  deviceId?: string;
   appVersion: string;
   schemaVersion: number;
   clientTimestamp: string;

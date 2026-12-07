@@ -34,6 +34,7 @@ import {
 import {
   calculateLoanFromPreset,
   calculateTopUpDisbursement,
+  getDayLoanDefaults,
   getLoanOutstandingAmount,
 } from '../utils/loanMath';
 import { CalendarPickerModal } from './CalendarPickerModal';
@@ -66,7 +67,9 @@ export function NewLoanModal({
   const [upfrontText, setUpfrontText] = useState('');
   const [weeklyText, setWeeklyText] = useState('');
   const [weeksText, setWeeksText] = useState(() =>
-    String(settings.defaultTargetWeeks)
+    String(
+      getDayLoanDefaults(settings, settings.mainCollectionDay).targetWeeks
+    )
   );
   const [totalPayableText, setTotalPayableText] = useState('');
   const [monthlyRateText, setMonthlyRateText] = useState('3');
@@ -84,17 +87,34 @@ export function NewLoanModal({
   const [selectedSettleIds, setSelectedSettleIds] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
-  const applyPresetFromRequested = (reqVal: number) => {
+  const activeDayDefaults = useMemo(
+    () => getDayLoanDefaults(settings, collectionDay),
+    [settings, collectionDay]
+  );
+
+  const applyPresetFromRequested = (reqVal: number, dayOverride?: WeekdayIndex) => {
+    const dayCfg = getDayLoanDefaults(settings, dayOverride ?? collectionDay);
     const calc = calculateLoanFromPreset({
       requestedAmount: reqVal,
-      upfrontCutPercent: settings.defaultUpfrontCutPercent,
-      weeklyRatePercent: settings.defaultWeeklyRatePercent,
-      targetWeeks: settings.defaultTargetWeeks,
+      upfrontCutPercent: dayCfg.upfrontCutPercent,
+      weeklyRatePercent: dayCfg.weeklyRatePercent,
+      targetWeeks: dayCfg.targetWeeks,
     });
     setUpfrontText(String(calc.upfrontDeduction));
     setWeeklyText(String(calc.weeklyInstallment));
     setWeeksText(String(calc.targetWeeks));
     setTotalPayableText(String(calc.totalPayable));
+  };
+
+  const syncDefaultsForDay = (nextDay: WeekdayIndex) => {
+    if (isEdit || loanType !== 'WEEKLY') return;
+    const trimmed = requestedText.trim();
+    const num = Number(trimmed);
+    if (trimmed.length > 0 && Number.isFinite(num) && num > 0) {
+      applyPresetFromRequested(num, nextDay);
+    } else {
+      setWeeksText(String(getDayLoanDefaults(settings, nextDay).targetWeeks));
+    }
   };
 
   useEffect(() => {
@@ -136,17 +156,18 @@ export function NewLoanModal({
       ? targetBorrower?.collectionDay ?? currentDow
       : currentDow;
 
+    const initialColDay = targetBorrower?.collectionDay ?? currentDow;
     setFilterDay(defaultDay);
     setDayFilterVisible(false);
     setBorrowerId(targetBorrower?.id || '');
     setBorrowerSearch('');
     setShowSuggestions(!targetBorrower);
     setLoanType('WEEKLY');
-    setCollectionDay(targetBorrower?.collectionDay ?? currentDow);
+    setCollectionDay(initialColDay);
     setRequestedText('');
     setUpfrontText('');
     setWeeklyText('');
-    setWeeksText(String(settings.defaultTargetWeeks));
+    setWeeksText(String(getDayLoanDefaults(settings, initialColDay).targetWeeks));
     setTotalPayableText('');
     setMonthlyRateText('3');
     setMonthlyInterestText('');
@@ -181,9 +202,12 @@ export function NewLoanModal({
       setBorrowerSearch('');
       setSelectedSettleIds([]);
       setCollectionDay(nextDay);
+      syncDefaultsForDay(nextDay);
       setShowSuggestions(true);
     } else if (!current) {
-      setCollectionDay(nextDay === 'ALL' ? todayDow : nextDay);
+      const nextColDay = nextDay === 'ALL' ? todayDow : nextDay;
+      setCollectionDay(nextColDay);
+      syncDefaultsForDay(nextColDay);
       setShowSuggestions(true);
     }
   };
@@ -202,6 +226,7 @@ export function NewLoanModal({
       setBorrowerId(matches[0].id);
       setSelectedSettleIds([]);
       setCollectionDay(matches[0].collectionDay);
+      syncDefaultsForDay(matches[0].collectionDay);
     } else if (!matches.some((m) => m.id === borrowerId)) {
       setBorrowerId('');
       setSelectedSettleIds([]);
@@ -221,6 +246,7 @@ export function NewLoanModal({
     const found = borrowers.find((b) => b.id === id);
     if (found) {
       setCollectionDay(found.collectionDay);
+      syncDefaultsForDay(found.collectionDay);
       setBorrowerSearch(formatBorrowerDisplayName(found));
     }
     setShowSuggestions(false);
@@ -247,7 +273,7 @@ export function NewLoanModal({
       setRequestedText('');
       setUpfrontText('');
       setWeeklyText('');
-      setWeeksText(String(settings.defaultTargetWeeks));
+      setWeeksText(String(activeDayDefaults.targetWeeks));
       setTotalPayableText('');
     }
   };
@@ -564,9 +590,9 @@ export function NewLoanModal({
                 >
                   <Text style={styles.presetBtnText}>
                     {tFormat(t.newLoanModal.applyPresetBtn, {
-                      cut: settings.defaultUpfrontCutPercent,
-                      rate: settings.defaultWeeklyRatePercent,
-                      weeks: settings.defaultTargetWeeks,
+                      cut: activeDayDefaults.upfrontCutPercent,
+                      rate: activeDayDefaults.weeklyRatePercent,
+                      weeks: activeDayDefaults.targetWeeks,
                     })}
                   </Text>
                 </TouchableOpacity>
@@ -1023,7 +1049,7 @@ const styles = StyleSheet.create({
     padding: 12,
     marginBottom: 12,
     borderWidth: 1,
-    borderColor: '#FDE68A',
+    borderColor: COLORS.brand,
   },
   settleTitle: {
     fontSize: 13,
