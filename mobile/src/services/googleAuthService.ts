@@ -18,7 +18,7 @@ function getGoogleSigninLib(): GoogleSigninLib {
     return require('@react-native-google-signin/google-signin') as GoogleSigninLib;
   } catch {
     throw new Error(
-      'Google Sign-In native module is not available in this runtime. Please use the installed Vasool Book APK.'
+      'Google Sign-In native module is not available in this runtime. Please use the installed VGS Vasool Book APK.'
     );
   }
 }
@@ -34,6 +34,15 @@ function getSecureStore(): SecureStoreLib | null {
 
 export function getGoogleWebClientId(): string {
   return (process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || '').trim();
+}
+
+function configureGoogleSignin(): GoogleSigninLib {
+  const lib = getGoogleSigninLib();
+  const webClientId = getGoogleWebClientId();
+  if (webClientId) {
+    lib.GoogleSignin.configure({ webClientId });
+  }
+  return lib;
 }
 
 export async function getStoredAuthSession(): Promise<GoogleAuthSession | null> {
@@ -73,7 +82,7 @@ export async function clearStoredAuthSession(): Promise<void> {
     // Ignore storage deletion failure
   }
   try {
-    const { GoogleSignin } = getGoogleSigninLib();
+    const { GoogleSignin } = configureGoogleSignin();
     await GoogleSignin.signOut();
   } catch {
     // Ignore Google Sign-Out failure when unconfigured/offline
@@ -131,14 +140,16 @@ export async function signInWithGoogleAndVerifyServer(
     isErrorWithCode,
     isSuccessResponse,
     statusCodes,
-  } = getGoogleSigninLib();
-
-  GoogleSignin.configure({
-    webClientId,
-  });
+  } = configureGoogleSignin();
 
   try {
     await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+    // Clear any Play Services cached account so Android always opens the account chooser
+    try {
+      await GoogleSignin.signOut();
+    } catch {
+      // Ignore if no previous Play Services account was active
+    }
     const response = await GoogleSignin.signIn();
 
     if (isCancelledResponse(response) || !isSuccessResponse(response)) {

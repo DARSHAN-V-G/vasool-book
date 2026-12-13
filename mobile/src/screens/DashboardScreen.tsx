@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
-import React, { useMemo, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useState } from 'react';
 import {
   ScrollView,
   StyleSheet,
@@ -9,39 +9,49 @@ import {
 } from 'react-native';
 import { AppText as Text } from '../components/ScaledText';
 import { BorrowerFormModal } from '../components/BorrowerFormModal';
+import { DayActivitySections } from '../components/DayActivitySections';
 import { NewLoanModal } from '../components/NewLoanModal';
+import { PdfExportModal } from '../components/PdfExportModal';
+import { PeriodMetricsCard } from '../components/PeriodMetricsCard';
 import { useApp } from '../context/AppContext';
 import { COLORS } from '../theme/colors';
 import {
-  formatBorrowerDisplayName,
   formatCurrency,
-  formatDisplayDate,
   getWeekdayName,
+  toIsoDate,
 } from '../utils/format';
+import { computeCurrentWeekSummary } from '../utils/analyticsMath';
 import { WeekdayIndex } from '../types/domain';
 
 export function DashboardScreen() {
-  const { settings, t, metrics, borrowers, transactions } = useApp();
+  const { settings, t, metrics, borrowers, loans, transactions } = useApp();
   const navigation = useNavigation<any>();
   const [showNewLoan, setShowNewLoan] = useState(false);
   const [showAddBorrower, setShowAddBorrower] = useState(false);
-  const [showCut, setShowCut] = useState(false);
+  const [showPdfModal, setShowPdfModal] = useState(false);
+
+  useLayoutEffect(() => {
+    navigation.setOptions({
+      headerRight: () => (
+        <TouchableOpacity
+          style={styles.headerPdfBtn}
+          onPress={() => setShowPdfModal(true)}
+          activeOpacity={0.75}
+        >
+          <Ionicons name="document-text-outline" size={16} color={COLORS.primary} />
+          <Text style={styles.headerPdfText}>PDF</Text>
+        </TouchableOpacity>
+      ),
+    });
+  }, [navigation]);
 
   const todayDow = new Date().getDay() as WeekdayIndex;
-  const borrowerMap = useMemo(
-    () => new Map(borrowers.map((b) => [b.id, b])),
-    [borrowers]
+  const todayIso = toIsoDate();
+  const currentWeekSummary = useMemo(
+    () =>
+      computeCurrentWeekSummary(loans, transactions, todayIso, settings.language),
+    [loans, transactions, todayIso, settings.language]
   );
-
-  const recentTxs = useMemo(() => transactions.slice(0, 8), [transactions]);
-
-  const txTypeLabel = (type: string) => {
-    if (type === 'PAYMENT') return t.loanDetail.txPayment;
-    if (type === 'INTEREST_PAYMENT') return t.loanDetail.txInterestPayment;
-    if (type === 'PRINCIPAL_RETURN') return t.loanDetail.txPrincipalReturn;
-    if (type === 'MISSED') return t.loanDetail.txMissed;
-    return t.loanDetail.txSettledRenewal;
-  };
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -117,103 +127,24 @@ export function DashboardScreen() {
         </View>
       </View>
 
-      <View style={styles.sectionHeaderRow}>
-        <Text style={[styles.sectionTitle, { marginBottom: 0, marginTop: 0 }]}>
-          {t.dashboard.activePortfolio}
-        </Text>
-        <TouchableOpacity
-          style={[styles.showCutPill, showCut && styles.showCutPillActive]}
-          onPress={() => setShowCut((prev) => !prev)}
-          activeOpacity={0.75}
-        >
-          <Ionicons
-            name={showCut ? 'eye-off-outline' : 'eye-outline'}
-            size={14}
-            color={showCut ? COLORS.white : COLORS.primary}
-          />
-          <Text style={[styles.showCutText, showCut && styles.showCutTextActive]}>
-            {showCut ? t.common.hideCut : t.common.showCut}
-          </Text>
-        </TouchableOpacity>
-      </View>
-      <View style={styles.kpiGrid}>
-        <View style={styles.gridRow}>
-          <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
-            <Text style={styles.kpiLabel}>{t.dashboard.totalOutstanding}</Text>
-            <Text
-              style={[styles.kpiValue, { color: COLORS.primary }]}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.75}
-            >
-              {formatCurrency(metrics.totalOutstandingActive, settings.currencySymbol)}
-            </Text>
-          </View>
-          <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
-            <Text style={styles.kpiLabel}>{t.dashboard.totalRequestedActive}</Text>
-            <Text
-              style={[styles.kpiValue, { color: COLORS.primary }]}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.75}
-            >
-              {formatCurrency(metrics.totalRequestedActive, settings.currencySymbol)}
-            </Text>
-          </View>
-        </View>
-
-        {showCut && (
-          <View style={styles.gridRow}>
-            <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
-              <Text style={styles.kpiLabel}>{t.dashboard.totalUpfrontCutActive}</Text>
-              <Text
-                style={[styles.kpiValue, { color: COLORS.primary }]}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.75}
-              >
-                {formatCurrency(metrics.totalUpfrontCutActive, settings.currencySymbol)}
-              </Text>
-            </View>
-            <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
-              <Text style={styles.kpiLabel}>{t.dashboard.totalGivenActive}</Text>
-              <Text
-                style={[styles.kpiValue, { color: COLORS.primary }]}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.75}
-              >
-                {formatCurrency(metrics.totalDisbursedActive, settings.currencySymbol)}
-              </Text>
-            </View>
-          </View>
-        )}
-
-        <View style={styles.gridRow}>
-          <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
-            <Text style={styles.kpiLabel}>{t.dashboard.totalCollectedActive}</Text>
-            <Text
-              style={[styles.kpiValue, { color: COLORS.primary }]}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.75}
-            >
-              {formatCurrency(metrics.totalCollectedActive, settings.currencySymbol)}
-            </Text>
-          </View>
-          <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
-            <Text style={styles.kpiLabel}>{t.dashboard.projectedProfit}</Text>
-            <Text
-              style={[styles.kpiValue, { color: COLORS.primary }]}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.75}
-            >
-              {formatCurrency(metrics.projectedProfitActive, settings.currencySymbol)}
-            </Text>
-          </View>
-        </View>
-      </View>
+      <PeriodMetricsCard
+        title={t.dashboard.thisWeekSummaryTitle}
+        badgeText={currentWeekSummary.window.label}
+        labels={{
+          principal: t.dashboard.weeklyAdappu,
+          profit: t.dashboard.weeklyProfit,
+          receivable: t.dashboard.weeklyReceivable,
+          upfrontCut: t.dashboard.weeklyUpfrontCut,
+          collected: t.dashboard.weeklyVasool,
+        }}
+        values={{
+          principal: currentWeekSummary.weeklyPrincipal,
+          profit: currentWeekSummary.weeklyProfit,
+          receivable: currentWeekSummary.totalReceivable,
+          upfrontCut: currentWeekSummary.weeklyUpfrontCut,
+          collected: currentWeekSummary.weeklyCollection,
+        }}
+      />
 
       <View style={styles.countStrip}>
         <View style={styles.countItem}>
@@ -231,60 +162,37 @@ export function DashboardScreen() {
         </View>
         <View style={styles.countDivider} />
         <View style={styles.countItem}>
-          <Text style={styles.countNum} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>
-            {formatCurrency(metrics.allTimeCollected, settings.currencySymbol)}
+          <Text style={[styles.countNum, { color: COLORS.primary }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>
+            {formatCurrency(metrics.totalOutstandingActive, settings.currencySymbol)}
           </Text>
-          <Text style={styles.countLbl}>{t.dashboard.allTimeRecovered}</Text>
+          <Text style={styles.countLbl}>{t.dashboard.yetToReceive}</Text>
         </View>
       </View>
 
       <Text style={styles.sectionTitle}>{t.dashboard.recentActivity}</Text>
-      {recentTxs.length === 0 ? (
-        <View style={styles.emptyBox}>
-          <Text style={styles.emptyText}>{t.dashboard.noRecentActivity}</Text>
-        </View>
-      ) : (
-        recentTxs.map((tx) => {
-          const b = borrowerMap.get(tx.borrowerId);
-          return (
-            <TouchableOpacity
-              key={tx.id}
-              style={styles.txRow}
-              onPress={() =>
-                navigation.navigate('LoanDetail', { loanId: tx.loanId })
-              }
-            >
-              <View style={{ flex: 1 }}>
-                <Text style={styles.txName}>
-                  {b ? formatBorrowerDisplayName(b) : '—'}
-                </Text>
-                <Text style={styles.txMeta}>
-                  {txTypeLabel(tx.type)}
-                  {' · '}
-                  {formatDisplayDate(tx.txDate, settings.language)}
-                  {tx.note ? ` · ${tx.note}` : ''}
-                </Text>
-              </View>
-              <Text
-                style={[
-                  styles.txAmount,
-                  tx.type === 'MISSED' && { color: COLORS.warning },
-                  tx.type === 'SETTLED_BY_RENEWAL' && { color: COLORS.accent },
-                ]}
-              >
-                {tx.type === 'MISSED'
-                  ? t.status.MISSED
-                  : formatCurrency(tx.amount, settings.currencySymbol)}
-              </Text>
-            </TouchableOpacity>
-          );
-        })
-      )}
+      <DayActivitySections
+        dateIso={todayIso}
+        loans={loans}
+        transactions={transactions}
+        borrowers={borrowers}
+        collectedTitle={t.dashboard.collectedTodayList}
+        givenTitle={t.dashboard.givenTodayList}
+        emptyCollectedText={t.dashboard.noCollectedToday}
+        emptyGivenText={t.dashboard.noGivenToday}
+        onSelectLoan={(loanId) => navigation.navigate('LoanDetail', { loanId })}
+      />
 
       <NewLoanModal visible={showNewLoan} onClose={() => setShowNewLoan(false)} />
       <BorrowerFormModal
         visible={showAddBorrower}
+        onSaved={(saved) =>
+          navigation.navigate('BorrowerDetail', { borrowerId: saved.id })
+        }
         onClose={() => setShowAddBorrower(false)}
+      />
+      <PdfExportModal
+        visible={showPdfModal}
+        onClose={() => setShowPdfModal(false)}
       />
     </ScrollView>
   );
@@ -294,6 +202,23 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: COLORS.bg,
+  },
+  headerPdfBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 9,
+    marginRight: 14,
+  },
+  headerPdfText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: COLORS.primary,
   },
   content: {
     padding: 16,
@@ -344,7 +269,7 @@ const styles = StyleSheet.create({
   },
   actionsGrid: {
     gap: 10,
-    marginBottom: 20,
+    marginBottom: 16,
   },
   gridRow: {
     flexDirection: 'row',
@@ -372,58 +297,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.textPrimary,
     marginBottom: 10,
-    marginTop: 4,
-  },
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 4,
-    marginBottom: 10,
-  },
-  showCutPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 14,
-    backgroundColor: COLORS.primaryLight,
-    borderWidth: 1,
-    borderColor: COLORS.primary,
-  },
-  showCutPillActive: {
-    backgroundColor: COLORS.primary,
-  },
-  showCutText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.primary,
-  },
-  showCutTextActive: {
-    color: COLORS.white,
-  },
-  kpiGrid: {
-    gap: 10,
-    marginBottom: 16,
-  },
-  kpiCard: {
-    flex: 1,
-    backgroundColor: COLORS.surface,
-    borderRadius: 12,
-    padding: 14,
-    borderLeftWidth: 4,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  kpiLabel: {
-    fontSize: 12,
-    color: COLORS.textSecondary,
-  },
-  kpiValue: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: COLORS.textPrimary,
     marginTop: 4,
   },
   countStrip: {
@@ -455,61 +328,5 @@ const styles = StyleSheet.create({
     width: 1,
     height: 28,
     backgroundColor: COLORS.border,
-  },
-  backupBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    backgroundColor: COLORS.surface,
-    borderRadius: 12,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    marginBottom: 16,
-  },
-  backupBannerText: {
-    flex: 1,
-    fontSize: 12,
-    color: COLORS.textSecondary,
-    fontWeight: '500',
-  },
-  emptyBox: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 12,
-    padding: 20,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  emptyText: {
-    color: COLORS.textMuted,
-    fontSize: 13,
-  },
-  txRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: COLORS.surface,
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 8,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  txName: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: COLORS.textPrimary,
-  },
-  txMeta: {
-    fontSize: 12,
-    color: COLORS.textMuted,
-    marginTop: 2,
-  },
-  txAmount: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: COLORS.success,
-    marginLeft: 10,
   },
 });

@@ -12,8 +12,10 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText as Text, AppTextInput as TextInput } from './ScaledText';
 import { useApp } from '../context/AppContext';
+import { useAndroidKeyboardHeight } from '../hooks/useAndroidKeyboardHeight';
 import {
   createLoanWithOptionalSettlement,
   updateLoan,
@@ -55,6 +57,8 @@ export function NewLoanModal({
 }: Props) {
   const isEdit = Boolean(editingLoan);
   const { settings, t, borrowers, loans, refreshAll } = useApp();
+  const insets = useSafeAreaInsets();
+  const keyboardHeight = useAndroidKeyboardHeight();
   const todayDow = new Date().getDay() as WeekdayIndex;
 
   const [borrowerId, setBorrowerId] = useState<string>('');
@@ -433,10 +437,18 @@ export function NewLoanModal({
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <KeyboardAvoidingView
-        style={styles.backdrop}
+        style={[
+          styles.backdrop,
+          keyboardHeight > 0 && { paddingBottom: keyboardHeight },
+        ]}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <View style={styles.sheet}>
+        <View
+          style={[
+            styles.sheet,
+            { paddingBottom: keyboardHeight > 0 ? 16 : Math.max(20, insets.bottom + 12) },
+          ]}
+        >
           <View style={styles.sheetHeader}>
             <Text style={styles.sheetTitle}>
               {isEdit ? t.newLoanModal.editTitle : t.newLoanModal.title}

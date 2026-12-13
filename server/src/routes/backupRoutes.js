@@ -6,21 +6,13 @@ function normalizeEmail(value) {
   return typeof value === 'string' ? value.trim().toLowerCase() : '';
 }
 
-function normalizeDeviceId(value) {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
 function validateBackupPayload(body, authEmail) {
   if (!body || typeof body !== 'object') {
     return 'Request body must be a JSON object.';
   }
   const email = normalizeEmail(authEmail || body.email);
-  const deviceId = normalizeDeviceId(body.deviceId || body.legacyDeviceId);
-  if (email && !EMAIL_REGEX.test(email)) {
-    return 'A valid email address is required.';
-  }
-  if (!email && !deviceId) {
-    return 'email is required.';
+  if (!email || !EMAIL_REGEX.test(email)) {
+    return 'A valid Google email address is required.';
   }
   if (!body.data || typeof body.data !== 'object') {
     return 'data object is required.';
@@ -34,26 +26,16 @@ function validateBackupPayload(body, authEmail) {
 
 function parseOwnerQuery(query, authEmail) {
   const email = normalizeEmail(authEmail || query?.email);
-  const deviceId = normalizeDeviceId(query?.deviceId);
-  if (email && !EMAIL_REGEX.test(email)) {
+  if (!email || !EMAIL_REGEX.test(email)) {
     return { error: 'A valid email query parameter is required.' };
   }
-  if (!email && !deviceId) {
-    return { error: 'email query parameter is required.' };
-  }
-  return { email, deviceId };
+  return { email };
 }
 
-function canAccessSnapshot(snapshot, authEmail, fallbackDeviceId = '') {
+function canAccessSnapshot(snapshot, authEmail) {
   if (!snapshot) return false;
   if (!authEmail) return true;
-  if (snapshot.email && snapshot.email === authEmail) {
-    return true;
-  }
-  if (!snapshot.email && fallbackDeviceId && snapshot.deviceId === fallbackDeviceId) {
-    return true;
-  }
-  return false;
+  return Boolean(snapshot.email && snapshot.email === authEmail);
 }
 
 /**
@@ -105,11 +87,9 @@ export function createBackupRouter(repository) {
       }
 
       const email = authEmail || normalizeEmail(req.body.email);
-      const deviceId = normalizeDeviceId(req.body.legacyDeviceId || req.body.deviceId);
       const stats = computeStats(req.body.data);
       const snapshot = await repository.createSnapshot({
         email,
-        deviceId,
         appVersion: String(req.body.appVersion || '1.0.0'),
         schemaVersion: Number(req.body.schemaVersion || 1),
         clientTimestamp: String(req.body.clientTimestamp || new Date().toISOString()),
@@ -123,51 +103,16 @@ export function createBackupRouter(repository) {
         },
       });
 
-      let claimedLegacyCount = 0;
-      if (email && deviceId && typeof repository.claimLegacySnapshots === 'function') {
-        const claimResult = await repository.claimLegacySnapshots({ email, deviceId });
-        claimedLegacyCount = claimResult?.modifiedCount ?? 0;
-      }
-
       return res.status(201).json({
         message: 'Backup saved to MongoDB.',
-        claimedLegacyCount,
         snapshot: {
           id: snapshot._id,
           email: snapshot.email || '',
-          deviceId: snapshot.deviceId || '',
           createdAt: snapshot.createdAt,
           clientTimestamp: snapshot.clientTimestamp,
           stats: snapshot.stats,
           note: snapshot.note,
         },
-      });
-    } catch (err) {
-      return next(err);
-    }
-  });
-
-  router.post('/claim-legacy', async (req, res, next) => {
-    try {
-      const email = normalizeEmail(req.auth?.email || req.body?.email);
-      const deviceId = normalizeDeviceId(req.body?.deviceId);
-      if (!email || !EMAIL_REGEX.test(email)) {
-        return res.status(400).json({ error: 'A valid email address is required.' });
-      }
-      if (!deviceId) {
-        return res.status(400).json({ error: 'deviceId is required.' });
-      }
-      if (typeof repository.claimLegacySnapshots !== 'function') {
-        return res.status(501).json({ error: 'Legacy migration is not supported by this repository.' });
-      }
-
-      const result = await repository.claimLegacySnapshots({ email, deviceId });
-      return res.json({
-        ok: true,
-        email,
-        deviceId,
-        matchedCount: result.matchedCount ?? 0,
-        modifiedCount: result.modifiedCount ?? 0,
       });
     } catch (err) {
       return next(err);
@@ -211,8 +156,7 @@ export function createBackupRouter(repository) {
         return res.status(404).json({ error: 'Snapshot not found.' });
       }
       const authEmail = normalizeEmail(req.auth?.email);
-      const fallbackDeviceId = normalizeDeviceId(req.query?.deviceId);
-      if (!canAccessSnapshot(snapshot, authEmail, fallbackDeviceId)) {
+      if (!canAccessSnapshot(snapshot, authEmail)) {
         return res.status(403).json({ error: 'Forbidden: snapshot belongs to another account.' });
       }
       return res.json({ snapshot });
@@ -228,8 +172,7 @@ export function createBackupRouter(repository) {
         return res.status(404).json({ error: 'Snapshot not found.' });
       }
       const authEmail = normalizeEmail(req.auth?.email);
-      const fallbackDeviceId = normalizeDeviceId(req.query?.deviceId);
-      if (!canAccessSnapshot(existing, authEmail, fallbackDeviceId)) {
+      if (!canAccessSnapshot(existing, authEmail)) {
         return res.status(403).json({ error: 'Forbidden: snapshot belongs to another account.' });
       }
       await repository.deleteSnapshotById(req.params.id);

@@ -25,6 +25,8 @@ import {
 import {
   computeLoanProgress,
   computeMonthlyLoanProgress,
+  getWeeklyTransactionWeekNumber,
+  splitWeeklyCollectionsByTerm,
 } from '../utils/loanMath';
 
 export function LoanDetailScreen() {
@@ -59,6 +61,9 @@ export function LoanDetailScreen() {
   const progress = !isMonthly ? computeLoanProgress(loan, loanTxs) : null;
   const monthlyProgress = isMonthly
     ? computeMonthlyLoanProgress(loan, loanTxs)
+    : null;
+  const weeklySplit = !isMonthly
+    ? splitWeeklyCollectionsByTerm(loan, loanTxs)
     : null;
 
   const txLabel = (tx: LoanTransaction) => {
@@ -169,15 +174,18 @@ export function LoanDetailScreen() {
                   elapsed: progress.weeksElapsed,
                   target: loan.targetWeeks,
                   paidCount: progress.paidCount,
-                  missedCount: progress.missedCount,
                 })}
               </Text>
             </>
           ) : (
             <Text style={styles.progressMeta}>
-              {t.loanDetail.interestCollectedTotal}:{' '}
+              {t.loanDetail.monthsElapsedLabel}:{' '}
+              {tFormat(t.loanDetail.monthsElapsedValue, {
+                count: monthlyProgress?.monthsElapsed ?? 0,
+              })}{' '}
+              · {t.loanDetail.pendingInterestTotal}:{' '}
               {formatCurrency(
-                monthlyProgress?.interestPaidTotal ?? loan.interestPaidTotal,
+                monthlyProgress?.pendingInterestTotal ?? 0,
                 settings.currencySymbol
               )}
             </Text>
@@ -254,9 +262,45 @@ export function LoanDetailScreen() {
               </Text>
             </View>
             <View style={styles.detailRow}>
+              <Text style={styles.detailLbl}>{t.loanDetail.monthsElapsedLabel}</Text>
+              <Text style={styles.detailVal}>
+                {tFormat(t.loanDetail.monthsElapsedValue, {
+                  count: monthlyProgress?.monthsElapsed ?? 0,
+                })}
+              </Text>
+            </View>
+            <View style={styles.detailRow}>
+              <Text style={styles.detailLbl}>{t.loanDetail.totalInterestDue}</Text>
+              <Text style={styles.detailVal}>
+                {formatCurrency(
+                  monthlyProgress?.totalInterestDue ?? 0,
+                  settings.currencySymbol
+                )}
+              </Text>
+            </View>
+            <View style={styles.detailRow}>
               <Text style={styles.detailLbl}>{t.loanDetail.interestCollectedTotal}</Text>
               <Text style={[styles.detailVal, { color: COLORS.success }]}>
                 {formatCurrency(loan.interestPaidTotal, settings.currencySymbol)}
+              </Text>
+            </View>
+            <View style={styles.detailRow}>
+              <Text style={styles.detailLbl}>{t.loanDetail.pendingInterestTotal}</Text>
+              <Text
+                style={[
+                  styles.detailVal,
+                  {
+                    color:
+                      (monthlyProgress?.pendingInterestTotal ?? 0) > 0
+                        ? COLORS.danger
+                        : COLORS.success,
+                  },
+                ]}
+              >
+                {formatCurrency(
+                  monthlyProgress?.pendingInterestTotal ?? 0,
+                  settings.currencySymbol
+                )}
               </Text>
             </View>
             <View style={styles.detailRow}>
@@ -296,6 +340,34 @@ export function LoanDetailScreen() {
               </Text>
             </View>
             <View style={styles.detailRow}>
+              <Text style={styles.detailLbl}>{t.loanDetail.totalInTerm}</Text>
+              <Text style={[styles.detailVal, { color: COLORS.success }]}>
+                {formatCurrency(
+                  weeklySplit?.inTermTotal ?? 0,
+                  settings.currencySymbol
+                )}
+              </Text>
+            </View>
+            <View style={styles.detailRow}>
+              <Text style={styles.detailLbl}>{t.loanDetail.totalPostTerm}</Text>
+              <Text
+                style={[
+                  styles.detailVal,
+                  {
+                    color:
+                      (weeklySplit?.postTermTotal ?? 0) > 0
+                        ? COLORS.accent
+                        : COLORS.textPrimary,
+                  },
+                ]}
+              >
+                {formatCurrency(
+                  weeklySplit?.postTermTotal ?? 0,
+                  settings.currencySymbol
+                )}
+              </Text>
+            </View>
+            <View style={styles.detailRow}>
               <Text style={styles.detailLbl}>{t.loanDetail.firstDue}</Text>
               <Text style={styles.detailVal}>
                 {formatDisplayDate(
@@ -330,51 +402,123 @@ export function LoanDetailScreen() {
       <Text style={styles.sectionTitle}>
         {t.loanDetail.historyTitle} ({loanTxs.length})
       </Text>
-      {loanTxs.length === 0 ? (
-        <View style={styles.emptyCard}>
-          <Text style={styles.emptyText}>{t.loanDetail.noHistory}</Text>
-        </View>
-      ) : (
-        loanTxs.map((tx) => (
-          <View key={tx.id} style={styles.txCard}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.txType}>{txLabel(tx)}</Text>
-              <Text style={styles.txMeta}>
-                {formatDisplayDate(tx.txDate, settings.language)}
-                {!isMonthly && tx.weekNumber ? ` · ${t.common.week} ${tx.weekNumber}` : ''}
-                {tx.note ? ` · ${tx.note}` : ''}
+      {(() => {
+        const renderTxCard = (tx: LoanTransaction) => {
+          const displayWeek = !isMonthly
+            ? getWeeklyTransactionWeekNumber(loan, tx)
+            : null;
+          return (
+            <View key={tx.id} style={styles.txCard}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.txType}>{txLabel(tx)}</Text>
+                <Text style={styles.txMeta}>
+                  {formatDisplayDate(tx.txDate, settings.language)}
+                  {!isMonthly && displayWeek ? ` · ${t.common.week} ${displayWeek}` : ''}
+                  {tx.note ? ` · ${tx.note}` : ''}
+                </Text>
+              </View>
+              <Text
+                style={[
+                  styles.txAmount,
+                  tx.type === 'MISSED' && { color: COLORS.warning },
+                  tx.type === 'SETTLED_BY_RENEWAL' && { color: COLORS.accent },
+                ]}
+              >
+                {tx.type === 'MISSED'
+                  ? '₹0'
+                  : formatCurrency(tx.amount, settings.currencySymbol)}
+              </Text>
+              {tx.type !== 'SETTLED_BY_RENEWAL' && (
+                <View style={styles.txActionBtns}>
+                  <TouchableOpacity
+                    style={styles.txDeleteBtn}
+                    onPress={() => setEditingTx(tx)}
+                  >
+                    <Ionicons name="create-outline" size={19} color={COLORS.primary} />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.txDeleteBtn}
+                    onPress={() => handleDeleteTx(tx)}
+                  >
+                    <Ionicons name="close-circle-outline" size={20} color={COLORS.textMuted} />
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
+          );
+        };
+
+        if (isMonthly) {
+          return loanTxs.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <Text style={styles.emptyText}>{t.loanDetail.noHistory}</Text>
+            </View>
+          ) : (
+            loanTxs.map(renderTxCard)
+          );
+        }
+
+        const inTermTxs = weeklySplit?.inTermTransactions ?? [];
+        const postTermTxs = weeklySplit?.postTermTransactions ?? [];
+        const otherTxs = weeklySplit?.otherTransactions ?? [];
+
+        return (
+          <>
+            <View style={styles.splitSectionHeader}>
+              <Text style={styles.splitSectionTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+                {tFormat(t.loanDetail.inTermSection, { target: loan.targetWeeks })} ({inTermTxs.length})
+              </Text>
+              <Text style={[styles.splitSectionTotal, { color: COLORS.success }]}>
+                {formatCurrency(weeklySplit?.inTermTotal ?? 0, settings.currencySymbol)}
               </Text>
             </View>
-            <Text
-              style={[
-                styles.txAmount,
-                tx.type === 'MISSED' && { color: COLORS.warning },
-                tx.type === 'SETTLED_BY_RENEWAL' && { color: COLORS.accent },
-              ]}
-            >
-              {tx.type === 'MISSED'
-                ? '₹0'
-                : formatCurrency(tx.amount, settings.currencySymbol)}
-            </Text>
-            {tx.type !== 'SETTLED_BY_RENEWAL' && (
-              <View style={styles.txActionBtns}>
-                <TouchableOpacity
-                  style={styles.txDeleteBtn}
-                  onPress={() => setEditingTx(tx)}
-                >
-                  <Ionicons name="create-outline" size={19} color={COLORS.primary} />
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.txDeleteBtn}
-                  onPress={() => handleDeleteTx(tx)}
-                >
-                  <Ionicons name="close-circle-outline" size={20} color={COLORS.textMuted} />
-                </TouchableOpacity>
+            {inTermTxs.length === 0 ? (
+              <View style={styles.emptySplitCard}>
+                <Text style={styles.emptyText}>{t.loanDetail.noInTermHistory}</Text>
               </View>
+            ) : (
+              inTermTxs.map(renderTxCard)
             )}
-          </View>
-        ))
-      )}
+
+            <View style={[styles.splitSectionHeader, { marginTop: 12 }]}>
+              <Text style={styles.splitSectionTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+                {tFormat(t.loanDetail.postTermSection, { target: loan.targetWeeks })} ({postTermTxs.length})
+              </Text>
+              <Text
+                style={[
+                  styles.splitSectionTotal,
+                  {
+                    color:
+                      (weeklySplit?.postTermTotal ?? 0) > 0
+                        ? COLORS.accent
+                        : COLORS.textSecondary,
+                  },
+                ]}
+              >
+                {formatCurrency(weeklySplit?.postTermTotal ?? 0, settings.currencySymbol)}
+              </Text>
+            </View>
+            {postTermTxs.length === 0 ? (
+              <View style={styles.emptySplitCard}>
+                <Text style={styles.emptyText}>{t.loanDetail.noPostTermHistory}</Text>
+              </View>
+            ) : (
+              postTermTxs.map(renderTxCard)
+            )}
+
+            {otherTxs.length > 0 && (
+              <>
+                <View style={[styles.splitSectionHeader, { marginTop: 12 }]}>
+                  <Text style={styles.splitSectionTitle}>
+                    {t.loanDetail.otherHistorySection} ({otherTxs.length})
+                  </Text>
+                </View>
+                {otherTxs.map(renderTxCard)}
+              </>
+            )}
+          </>
+        );
+      })()}
 
       <CollectionModal
         visible={showCollect || editingTx !== null}
@@ -575,6 +719,33 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.textPrimary,
     marginBottom: 10,
+  },
+  splitSectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 8,
+    paddingHorizontal: 2,
+  },
+  splitSectionTitle: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+  },
+  splitSectionTotal: {
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  emptySplitCard: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 12,
+    padding: 14,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    marginBottom: 8,
   },
   emptyCard: {
     backgroundColor: COLORS.surface,

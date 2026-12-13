@@ -10,6 +10,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText as Text, AppTextInput as TextInput } from './ScaledText';
 import { useApp } from '../context/AppContext';
 import { CalendarPickerModal } from './CalendarPickerModal';
@@ -17,6 +18,7 @@ import {
   recordLoanPaymentOrSkip,
   updateTransaction,
 } from '../db/repository';
+import { useAndroidKeyboardHeight } from '../hooks/useAndroidKeyboardHeight';
 import { tFormat } from '../i18n';
 import { COLORS } from '../theme/colors';
 import {
@@ -66,6 +68,8 @@ export function CollectionModal({
 }: Props) {
   const isEdit = Boolean(editingTransaction);
   const { settings, t, borrowers, loans, transactions, refreshAll } = useApp();
+  const insets = useSafeAreaInsets();
+  const keyboardHeight = useAndroidKeyboardHeight();
 
   const [selectedLoanId, setSelectedLoanId] = useState<string>('');
   const [borrowerSearch, setBorrowerSearch] = useState('');
@@ -317,53 +321,6 @@ export function CollectionModal({
     }
   };
 
-  const handleMarkSkipped = () => {
-    if (!effectiveLoan || !effectiveBorrower) return;
-    const cleanDate = validateDate();
-    if (!cleanDate) return;
-
-    Alert.alert(
-      t.collectionModal.skipConfirmTitle,
-      tFormat(t.collectionModal.skipConfirmBody, {
-        name: formatBorrowerDisplayName(effectiveBorrower),
-      }),
-      [
-        { text: t.common.cancel, style: 'cancel' },
-        {
-          text: t.common.confirm,
-          onPress: async () => {
-            try {
-              setSubmitting(true);
-              if (editingTransaction) {
-                await updateTransaction({
-                  txId: editingTransaction.id,
-                  type: 'MISSED',
-                  amount: 0,
-                  txDate: cleanDate,
-                  note,
-                });
-              } else {
-                await recordLoanPaymentOrSkip({
-                  loanId: effectiveLoan.id,
-                  type: 'MISSED',
-                  amount: 0,
-                  txDate: cleanDate,
-                  note,
-                });
-              }
-              await refreshAll();
-              onClose();
-            } catch (err) {
-              Alert.alert(t.common.error, (err as Error).message);
-            } finally {
-              setSubmitting(false);
-            }
-          },
-        },
-      ]
-    );
-  };
-
   const lockedWeekday: WeekdayIndex | undefined =
     !isManualMode && effectiveLoan && effectiveLoan.loanType !== 'MONTHLY_INTEREST'
       ? effectiveBorrower?.collectionDay ?? effectiveLoan.collectionDay
@@ -426,10 +383,18 @@ export function CollectionModal({
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <KeyboardAvoidingView
-        style={styles.backdrop}
+        style={[
+          styles.backdrop,
+          keyboardHeight > 0 && { paddingBottom: keyboardHeight },
+        ]}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <View style={styles.sheet}>
+        <View
+          style={[
+            styles.sheet,
+            { paddingBottom: keyboardHeight > 0 ? 16 : Math.max(20, insets.bottom + 12) },
+          ]}
+        >
           <View style={styles.sheetHeader}>
             <Text style={styles.sheetTitle}>
               {isEdit
@@ -722,16 +687,6 @@ export function CollectionModal({
                     {t.collectionModal.savePaymentBtn}
                   </Text>
                 </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[styles.skipBtn, submitting && styles.disabledBtn]}
-                  onPress={handleMarkSkipped}
-                  disabled={submitting}
-                >
-                  <Text style={styles.skipBtnText}>
-                    {t.collectionModal.markSkippedBtn}
-                  </Text>
-                </TouchableOpacity>
               </>
             )}
           </ScrollView>
@@ -998,25 +953,11 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: 'center',
     marginTop: 4,
+    marginBottom: 8,
   },
   saveBtnText: {
     color: COLORS.white,
     fontSize: 15,
-    fontWeight: '700',
-  },
-  skipBtn: {
-    backgroundColor: COLORS.warningLight,
-    paddingVertical: 13,
-    borderRadius: 12,
-    alignItems: 'center',
-    marginTop: 10,
-    marginBottom: 16,
-    borderWidth: 1,
-    borderColor: COLORS.brand,
-  },
-  skipBtnText: {
-    color: COLORS.warning,
-    fontSize: 14,
     fontWeight: '700',
   },
   disabledBtn: {

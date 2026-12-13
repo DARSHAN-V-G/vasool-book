@@ -114,10 +114,9 @@ function mapSettings(row: SettingsRow): AppSettings {
     pinEnabled: Boolean(row.pin_enabled),
     pinHash: row.pin_hash || null,
     biometricEnabled: Boolean(row.biometric_enabled),
-    backupServerUrl: row.backup_server_url || 'http://192.168.1.10:4000',
+    backupServerUrl: row.backup_server_url || 'https://vasool-book.onrender.com',
     backupEmail: (row.backup_email || '').trim().toLowerCase(),
     syncSecret: row.sync_secret || '',
-    deviceId: row.device_id || 'default-financier',
     lastBackupAt: row.last_backup_at || null,
     lastLocalChangeAt: row.last_local_change_at || null,
   };
@@ -206,7 +205,6 @@ const NON_DATA_SETTING_KEYS = new Set<keyof AppSettings>([
   'backupServerUrl',
   'backupEmail',
   'syncSecret',
-  'deviceId',
   'lastBackupAt',
   'lastLocalChangeAt',
 ]);
@@ -257,7 +255,6 @@ export async function updateSettings(
       backup_server_url = ?,
       backup_email = ?,
       sync_secret = ?,
-      device_id = ?,
       last_backup_at = ?,
       last_local_change_at = ?
      WHERE id = 1`,
@@ -275,7 +272,6 @@ export async function updateSettings(
       merged.backupServerUrl,
       merged.backupEmail,
       merged.syncSecret,
-      merged.deviceId,
       merged.lastBackupAt,
       nextLastLocalChangeAt,
     ]
@@ -1070,8 +1066,6 @@ export async function exportFullBackupPayload(note = ''): Promise<BackupPayload>
 
   return {
     email: settings.backupEmail,
-    legacyDeviceId: settings.deviceId,
-    deviceId: settings.deviceId,
     appVersion: '1.0.0',
     schemaVersion: SCHEMA_VERSION,
     clientTimestamp: new Date().toISOString(),
@@ -1190,7 +1184,7 @@ export async function restoreFromBackupPayload(
     }
 
     if (settings && typeof settings === 'object') {
-      const lang: AppLanguage = settings.language === 'ta' ? 'ta' : 'en';
+      const lang: AppLanguage = settings.language === 'en' ? 'en' : 'ta';
       const restoredDayDefaults = parseDayDefaultsJson(settings.dayDefaults);
       const restoredAt = new Date().toISOString();
       await db.runAsync(

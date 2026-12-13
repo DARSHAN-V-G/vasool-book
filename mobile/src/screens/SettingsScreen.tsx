@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as LocalAuthentication from 'expo-local-authentication';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -14,25 +14,26 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText as Text, AppTextInput as TextInput } from '../components/ScaledText';
 import { useApp } from '../context/AppContext';
 import { exportFullBackupPayload, hashPin } from '../db/repository';
+import { useAndroidKeyboardHeight } from '../hooks/useAndroidKeyboardHeight';
 import { tFormat } from '../i18n';
 import {
-  claimLegacyDeviceBackups,
   CloudSnapshotSummary,
   listCloudBackups,
   restoreLatestFromMongo,
   testBackupServerConnection,
   uploadBackupToMongo,
 } from '../services/backupService';
-import { WeekdayPickerModal } from '../components/WeekdayPickerModal';
 import { COLORS } from '../theme/colors';
 import { AppLanguage, DayLoanDefaults, WeekdayIndex } from '../types/domain';
 import {
   formatCurrency,
   formatTimestampDate,
   getWeekdayName,
+  WEEKDAY_INDICES,
 } from '../utils/format';
 import { getDayLoanDefaults } from '../utils/loanMath';
 
@@ -47,14 +48,47 @@ export function SettingsScreen() {
     signInWithGoogle,
     signOutGoogle,
   } = useApp();
+  const insets = useSafeAreaInsets();
+  const keyboardHeight = useAndroidKeyboardHeight();
+  const mainScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const securityCardYRef = useRef(0);
+  const pinFocusedRef = useRef(false);
+
+  const scrollPinCardIntoView = useCallback(() => {
+    setTimeout(() => {
+      mainScrollRef.current?.scrollTo({
+        y: Math.max(0, securityCardYRef.current - 16),
+        animated: true,
+      });
+    }, 120);
+  }, []);
+
+  useEffect(() => {
+    if (keyboardHeight > 0 && pinFocusedRef.current) {
+      scrollPinCardIntoView();
+    } else if (keyboardHeight === 0) {
+      pinFocusedRef.current = false;
+    }
+  }, [keyboardHeight, scrollPinCardIntoView]);
+
+  const handlePinFocus = useCallback(() => {
+    pinFocusedRef.current = true;
+    if (keyboardHeight > 0 || Platform.OS === 'ios') {
+      scrollPinCardIntoView();
+    }
+  }, [keyboardHeight, scrollPinCardIntoView]);
 
   const initialDayDefaults = getDayLoanDefaults(
     settings,
     settings.mainCollectionDay
   );
   const [currencySymbol, setCurrencySymbol] = useState(settings.currencySymbol);
-  const [mainDay, setMainDay] = useState<WeekdayIndex>(settings.mainCollectionDay);
-  const [dayPickerVisible, setDayPickerVisible] = useState(false);
+  const [editingDay, setEditingDay] = useState<WeekdayIndex>(
+    settings.mainCollectionDay
+  );
+  const [setAsMainDay, setSetAsMainDay] = useState(true);
+  const [defaultsModalVisible, setDefaultsModalVisible] = useState(false);
+  const [defaultsModalView, setDefaultsModalView] = useState<'LIST' | 'EDIT'>('LIST');
   const [cutPct, setCutPct] = useState(String(initialDayDefaults.upfrontCutPercent));
   const [weeklyPct, setWeeklyPct] = useState(
     String(initialDayDefaults.weeklyRatePercent)
@@ -63,7 +97,6 @@ export function SettingsScreen() {
 
   const [newPin, setNewPin] = useState('');
   const [serverUrl, setServerUrl] = useState(settings.backupServerUrl);
-  const [legacyDeviceIdInput, setLegacyDeviceIdInput] = useState('');
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [backupModalVisible, setBackupModalVisible] = useState(false);
@@ -71,21 +104,27 @@ export function SettingsScreen() {
   const [snapshots, setSnapshots] = useState<CloudSnapshotSummary[]>([]);
 
   useEffect(() => {
-    const dayCfg = getDayLoanDefaults(settings, settings.mainCollectionDay);
     setCurrencySymbol(settings.currencySymbol);
-    setMainDay(settings.mainCollectionDay);
-    setCutPct(String(dayCfg.upfrontCutPercent));
-    setWeeklyPct(String(dayCfg.weeklyRatePercent));
-    setWeeksText(String(dayCfg.targetWeeks));
     setServerUrl(settings.backupServerUrl);
   }, [settings]);
 
-  const handleSelectDefaultDay = (nextDay: WeekdayIndex) => {
-    setMainDay(nextDay);
+  const loadDayDefaultsIntoForm = (nextDay: WeekdayIndex) => {
+    setEditingDay(nextDay);
+    setSetAsMainDay(nextDay === settings.mainCollectionDay);
     const dayCfg = getDayLoanDefaults(settings, nextDay);
     setCutPct(String(dayCfg.upfrontCutPercent));
     setWeeklyPct(String(dayCfg.weeklyRatePercent));
     setWeeksText(String(dayCfg.targetWeeks));
+  };
+
+  const openDefaultsModal = () => {
+    setDefaultsModalView('LIST');
+    setDefaultsModalVisible(true);
+  };
+
+  const openEditDefaultsView = (day: WeekdayIndex = settings.mainCollectionDay) => {
+    loadDayDefaultsIntoForm(day);
+    setDefaultsModalView('EDIT');
   };
 
   const handleLanguageSwitch = async (language: AppLanguage) => {
@@ -109,12 +148,13 @@ export function SettingsScreen() {
 
     await updateAppSettings({
       currencySymbol: currencySymbol.trim() || '₹',
-      mainCollectionDay: mainDay,
+      ...(setAsMainDay ? { mainCollectionDay: editingDay } : {}),
       dayDefaults: {
         ...settings.dayDefaults,
-        [mainDay]: dayConfig,
+        [editingDay]: dayConfig,
       },
     });
+    setDefaultsModalView('LIST');
     Alert.alert(t.common.success, t.settings.defaultsSaved);
   };
 
@@ -318,37 +358,6 @@ export function SettingsScreen() {
     }
   };
 
-  const handleClaimLegacyDevice = async () => {
-    if (!authSession) {
-      Alert.alert(t.common.error, t.settings.invalidEmailError);
-      return;
-    }
-    const targetLegacyId = legacyDeviceIdInput.trim();
-    if (!targetLegacyId) {
-      return;
-    }
-    try {
-      setBusyAction('claimLegacy');
-      await saveSyncConfig();
-      const effective = getEffectiveSyncSettings();
-      const res = await claimLegacyDeviceBackups(effective, targetLegacyId);
-      const refreshedList = await listCloudBackups(effective);
-      setSnapshots(refreshedList);
-      setLegacyDeviceIdInput('');
-      Alert.alert(
-        t.common.success,
-        res.modifiedCount > 0
-          ? tFormat(t.settings.legacyClaimSuccess, { count: res.modifiedCount })
-          : t.settings.legacyClaimNone
-      );
-    } catch (err) {
-      await refreshAll().catch(() => {});
-      Alert.alert(t.common.error, (err as Error).message);
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
   const handleExportJson = async () => {
     const payload = await exportFullBackupPayload('Manual share export');
     await Share.share({
@@ -357,7 +366,16 @@ export function SettingsScreen() {
   };
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView
+      ref={mainScrollRef}
+      style={styles.container}
+      contentContainerStyle={[
+        styles.content,
+        keyboardHeight > 0 && { paddingBottom: keyboardHeight + 80 },
+      ]}
+      keyboardShouldPersistTaps="handled"
+      showsHorizontalScrollIndicator={false}
+    >
       {/* Language Switcher */}
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>{t.settings.languageSection}</Text>
@@ -400,62 +418,27 @@ export function SettingsScreen() {
       {/* Loan Calculation Defaults */}
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>{t.settings.defaultsSection}</Text>
-
-        <Text style={styles.label}>{t.settings.mainDayLabel}</Text>
         <TouchableOpacity
-          style={styles.daySelectorBtn}
-          onPress={() => setDayPickerVisible(true)}
+          style={styles.backupLaunchBtn}
+          onPress={openDefaultsModal}
         >
-          <Text style={styles.daySelectorText}>
-            {getWeekdayName(mainDay, settings.language)}
-          </Text>
-          <Ionicons
-            name="chevron-down"
-            size={18}
-            color={COLORS.textSecondary}
-          />
-        </TouchableOpacity>
-
-        <View style={styles.twoCol}>
-          <View style={styles.col}>
-            <Text style={styles.label}>{t.settings.upfrontCutLabel}</Text>
-            <TextInput
-              style={styles.input}
-              keyboardType="numeric"
-              value={cutPct}
-              onChangeText={setCutPct}
-            />
+          <View style={styles.backupLaunchLeft}>
+            <Ionicons name="options-outline" size={18} color={COLORS.primary} />
+            <Text style={styles.backupLaunchText}>
+              {t.settings.openDefaultsModalBtn}
+            </Text>
           </View>
-        </View>
-
-        <View style={styles.twoCol}>
-          <View style={styles.col}>
-            <Text style={styles.label}>{t.settings.weeklyRateLabel}</Text>
-            <TextInput
-              style={styles.input}
-              keyboardType="numeric"
-              value={weeklyPct}
-              onChangeText={setWeeklyPct}
-            />
-          </View>
-          <View style={styles.col}>
-            <Text style={styles.label}>{t.settings.targetWeeksLabel}</Text>
-            <TextInput
-              style={styles.input}
-              keyboardType="numeric"
-              value={weeksText}
-              onChangeText={setWeeksText}
-            />
-          </View>
-        </View>
-
-        <TouchableOpacity style={styles.primaryBtn} onPress={handleSaveDefaults}>
-          <Text style={styles.primaryBtnText}>{t.settings.saveDefaultsBtn}</Text>
+          <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
         </TouchableOpacity>
       </View>
 
       {/* Security: Biometric + 4-digit PIN */}
-      <View style={styles.card}>
+      <View
+        style={styles.card}
+        onLayout={(e) => {
+          securityCardYRef.current = e.nativeEvent.layout.y;
+        }}
+      >
         <Text style={styles.sectionTitle}>{t.settings.securitySection}</Text>
 
         <View style={styles.switchRow}>
@@ -475,6 +458,7 @@ export function SettingsScreen() {
             maxLength={4}
             value={newPin}
             onChangeText={setNewPin}
+            onFocus={handlePinFocus}
             placeholder={t.settings.setPinPlaceholder}
             placeholderTextColor={COLORS.textMuted}
           />
@@ -529,10 +513,18 @@ export function SettingsScreen() {
         onRequestClose={() => setBackupModalVisible(false)}
       >
         <KeyboardAvoidingView
-          style={styles.backdrop}
+          style={[
+            styles.backdrop,
+            keyboardHeight > 0 && { paddingBottom: keyboardHeight },
+          ]}
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
-          <View style={styles.sheet}>
+          <View
+            style={[
+              styles.sheet,
+              { paddingBottom: keyboardHeight > 0 ? 16 : Math.max(20, insets.bottom + 12) },
+            ]}
+          >
             <View style={styles.sheetHeader}>
               <View style={styles.sheetHeaderLeft}>
                 {backupModalView === 'HISTORY' && (
@@ -560,32 +552,10 @@ export function SettingsScreen() {
             </View>
 
             {backupModalView === 'HISTORY' ? (
-              <ScrollView showsVerticalScrollIndicator={false}>
-                <View style={styles.legacyBox}>
-                  <Text style={styles.legacyTitle}>{t.settings.legacyClaimTitle}</Text>
-                  <Text style={styles.helper}>{t.settings.legacyClaimHint}</Text>
-                  <View style={styles.pinRow}>
-                    <TextInput
-                      style={[styles.input, { flex: 1, marginBottom: 0 }]}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      value={legacyDeviceIdInput}
-                      onChangeText={setLegacyDeviceIdInput}
-                      placeholder={t.settings.legacyDeviceIdPlaceholder}
-                      placeholderTextColor={COLORS.textMuted}
-                    />
-                    <TouchableOpacity
-                      style={styles.inlineBtn}
-                      onPress={handleClaimLegacyDevice}
-                      disabled={busyAction !== null || !legacyDeviceIdInput.trim()}
-                    >
-                      <Text style={styles.inlineBtnText}>
-                        {t.settings.legacyClaimBtn}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-
+              <ScrollView
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+              >
                 {snapshots.length === 0 ? (
                   <Text style={styles.helper}>{t.common.noData}</Text>
                 ) : (
@@ -625,7 +595,10 @@ export function SettingsScreen() {
                 )}
               </ScrollView>
             ) : (
-              <ScrollView showsVerticalScrollIndicator={false}>
+              <ScrollView
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+              >
                 <Text style={styles.metaText}>
                   {t.settings.lastBackupLabel}{' '}
                   {settings.lastBackupAt
@@ -751,13 +724,226 @@ export function SettingsScreen() {
           </View>
         </KeyboardAvoidingView>
       </Modal>
-      <WeekdayPickerModal
-        visible={dayPickerVisible}
-        selectedDay={mainDay}
-        title={t.borrowers.selectDayTitle}
-        onSelect={handleSelectDefaultDay}
-        onClose={() => setDayPickerVisible(false)}
-      />
+      <Modal
+        visible={defaultsModalVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setDefaultsModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          style={[
+            styles.backdrop,
+            keyboardHeight > 0 && { paddingBottom: keyboardHeight },
+          ]}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View
+            style={[
+              styles.sheet,
+              { paddingBottom: keyboardHeight > 0 ? 16 : Math.max(20, insets.bottom + 12) },
+            ]}
+          >
+            <View style={styles.sheetHeader}>
+              <View style={styles.sheetHeaderLeft}>
+                {defaultsModalView === 'EDIT' && (
+                  <TouchableOpacity
+                    onPress={() => setDefaultsModalView('LIST')}
+                    style={{ marginRight: 8 }}
+                    hitSlop={8}
+                  >
+                    <Ionicons
+                      name="chevron-back"
+                      size={22}
+                      color={COLORS.primary}
+                    />
+                  </TouchableOpacity>
+                )}
+                <Text style={styles.sheetTitle}>
+                  {defaultsModalView === 'EDIT'
+                    ? t.settings.editDefaultsModalTitle
+                    : t.settings.defaultsSection}
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setDefaultsModalVisible(false)}>
+                <Text style={styles.closeText}>{t.common.close}</Text>
+              </TouchableOpacity>
+            </View>
+
+            {defaultsModalView === 'LIST' ? (
+              <>
+                <TouchableOpacity
+                  style={[styles.primaryBtn, { marginBottom: 12, flexDirection: 'row', justifyContent: 'center', gap: 6 }]}
+                  onPress={() => openEditDefaultsView(settings.mainCollectionDay)}
+                >
+                  <Ionicons name="create-outline" size={16} color={COLORS.white} />
+                  <Text style={styles.primaryBtnText}>
+                    {t.settings.editDefaultsBtn}
+                  </Text>
+                </TouchableOpacity>
+
+                <ScrollView showsVerticalScrollIndicator={false}>
+                  {WEEKDAY_INDICES.map((day) => {
+                    const cfg = getDayLoanDefaults(settings, day);
+                    const isDefaultDay = day === settings.mainCollectionDay;
+                    const isCustom = Boolean(settings.dayDefaults?.[day]);
+                    return (
+                      <TouchableOpacity
+                        key={day}
+                        style={[
+                          styles.allDayCard,
+                          isDefaultDay && styles.allDayCardActive,
+                        ]}
+                        onPress={() => openEditDefaultsView(day)}
+                        activeOpacity={0.75}
+                      >
+                        <View style={styles.allDayHeaderRow}>
+                          <Text style={styles.allDayTitle}>
+                            {getWeekdayName(day, settings.language)}
+                          </Text>
+                          <View style={styles.allDayTags}>
+                            {isDefaultDay && (
+                              <View style={styles.defaultTagPill}>
+                                <Text style={styles.defaultTagText}>
+                                  {t.settings.defaultDayTag}
+                                </Text>
+                              </View>
+                            )}
+                            {isCustom && (
+                              <View style={styles.customTagPill}>
+                                <Text style={styles.customTagText}>
+                                  {t.settings.customDayTag}
+                                </Text>
+                              </View>
+                            )}
+                            <Ionicons
+                              name="create-outline"
+                              size={15}
+                              color={COLORS.textMuted}
+                            />
+                          </View>
+                        </View>
+
+                        <View style={styles.allDayMetricsRow}>
+                          <View style={styles.allDayMetric}>
+                            <Text style={styles.allDayMetricLabel}>
+                              {t.settings.upfrontShort}
+                            </Text>
+                            <Text style={styles.allDayMetricValue}>
+                              {cfg.upfrontCutPercent}%
+                            </Text>
+                          </View>
+                          <View style={styles.allDayMetric}>
+                            <Text style={styles.allDayMetricLabel}>
+                              {t.settings.weeklyShort}
+                            </Text>
+                            <Text style={styles.allDayMetricValue}>
+                              {cfg.weeklyRatePercent}%
+                            </Text>
+                          </View>
+                          <View style={styles.allDayMetric}>
+                            <Text style={styles.allDayMetricLabel}>
+                              {t.settings.weeksShort}
+                            </Text>
+                            <Text style={styles.allDayMetricValue}>
+                              {tFormat(t.settings.weeksValue, { count: cfg.targetWeeks })}
+                            </Text>
+                          </View>
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              </>
+            ) : (
+              <ScrollView
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+              >
+                <Text style={styles.label}>{t.settings.selectWeekdayLabel}</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.editDayChipsRow}
+                >
+                  {WEEKDAY_INDICES.map((day) => {
+                    const selected = day === editingDay;
+                    const isMain = day === settings.mainCollectionDay;
+                    return (
+                      <TouchableOpacity
+                        key={day}
+                        style={[
+                          styles.editDayChip,
+                          selected && styles.editDayChipActive,
+                        ]}
+                        onPress={() => loadDayDefaultsIntoForm(day)}
+                      >
+                        <Text
+                          style={[
+                            styles.editDayChipText,
+                            selected && styles.editDayChipTextActive,
+                          ]}
+                        >
+                          {getWeekdayName(day, settings.language, true)}
+                          {isMain ? ' ★' : ''}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+
+                <Text style={styles.editingDayFullName}>
+                  {getWeekdayName(editingDay, settings.language)}
+                </Text>
+
+                <Text style={styles.label}>{t.settings.upfrontCutLabel}</Text>
+                <TextInput
+                  style={styles.input}
+                  keyboardType="numeric"
+                  value={cutPct}
+                  onChangeText={setCutPct}
+                />
+
+                <View style={styles.twoCol}>
+                  <View style={styles.col}>
+                    <Text style={styles.label}>{t.settings.weeklyRateLabel}</Text>
+                    <TextInput
+                      style={styles.input}
+                      keyboardType="numeric"
+                      value={weeklyPct}
+                      onChangeText={setWeeklyPct}
+                    />
+                  </View>
+                  <View style={styles.col}>
+                    <Text style={styles.label}>{t.settings.targetWeeksLabel}</Text>
+                    <TextInput
+                      style={styles.input}
+                      keyboardType="numeric"
+                      value={weeksText}
+                      onChangeText={setWeeksText}
+                    />
+                  </View>
+                </View>
+
+                <View style={styles.switchRow}>
+                  <Text style={styles.switchLabel}>{t.settings.setAsMainDayLabel}</Text>
+                  <Switch
+                    value={setAsMainDay}
+                    onValueChange={setSetAsMainDay}
+                    trackColor={{ true: COLORS.primary }}
+                  />
+                </View>
+
+                <TouchableOpacity
+                  style={[styles.primaryBtn, { marginTop: 12 }]}
+                  onPress={handleSaveDefaults}
+                >
+                  <Text style={styles.primaryBtnText}>{t.settings.saveDefaultsBtn}</Text>
+                </TouchableOpacity>
+              </ScrollView>
+            )}
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </ScrollView>
   );
 }
@@ -1011,20 +1197,6 @@ const styles = StyleSheet.create({
     color: COLORS.textMuted,
     marginTop: 2,
   },
-  legacyBox: {
-    backgroundColor: COLORS.surfaceMuted,
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  legacyTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: COLORS.textPrimary,
-    marginBottom: 4,
-  },
   googleAccountBox: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1061,21 +1233,108 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.textPrimary,
   },
-  daySelectorBtn: {
+  editDayChipsRow: {
+    flexDirection: 'row',
+    gap: 7,
+    paddingBottom: 10,
+  },
+  editDayChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.bg,
+  },
+  editDayChipActive: {
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
+  },
+  editDayChipText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+  },
+  editDayChipTextActive: {
+    color: COLORS.white,
+  },
+  editingDayFullName: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: COLORS.primary,
+    marginBottom: 10,
+  },
+  allDayCard: {
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 10,
+    backgroundColor: COLORS.bg,
+  },
+  allDayCardActive: {
+    borderColor: COLORS.primary,
+    backgroundColor: COLORS.primaryLight,
+  },
+  allDayHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  allDayTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+  },
+  allDayTags: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  defaultTagPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
+    backgroundColor: COLORS.primary,
+  },
+  defaultTagText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: COLORS.white,
+  },
+  customTagPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
+    backgroundColor: COLORS.accentLight,
+  },
+  customTagText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: COLORS.accent,
+  },
+  allDayMetricsRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  allDayMetric: {
+    flex: 1,
+    backgroundColor: COLORS.surface,
+    borderRadius: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    backgroundColor: COLORS.bg,
-    marginBottom: 12,
   },
-  daySelectorText: {
-    fontSize: 14,
-    fontWeight: '600',
+  allDayMetricLabel: {
+    fontSize: 10.5,
+    color: COLORS.textMuted,
+    marginBottom: 2,
+  },
+  allDayMetricValue: {
+    fontSize: 13,
+    fontWeight: '700',
     color: COLORS.textPrimary,
   },
 });

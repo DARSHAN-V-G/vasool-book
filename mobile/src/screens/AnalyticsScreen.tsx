@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useNavigation } from '@react-navigation/native';
 import React, { useMemo, useState } from 'react';
 import {
   ScrollView,
@@ -8,6 +9,8 @@ import {
 } from 'react-native';
 import { AppText as Text } from '../components/ScaledText';
 import { CalendarPickerModal } from '../components/CalendarPickerModal';
+import { DayActivitySections } from '../components/DayActivitySections';
+import { PeriodMetricsCard } from '../components/PeriodMetricsCard';
 import { useApp } from '../context/AppContext';
 import { tFormat } from '../i18n';
 import { COLORS } from '../theme/colors';
@@ -20,6 +23,7 @@ import {
 } from '../utils/analyticsMath';
 import {
   addDaysIso,
+  diffDaysIso,
   formatCurrency,
   getWeekdayFromIso,
   getWeekdayName,
@@ -28,7 +32,8 @@ import {
 } from '../utils/format';
 
 export function AnalyticsScreen() {
-  const { settings, t, loans, transactions } = useApp();
+  const { settings, t, borrowers, loans, transactions } = useApp();
+  const navigation = useNavigation<any>();
   const [granularity, setGranularity] = useState<AnalyticsGranularity>('MONTH');
   const [offset, setOffset] = useState(0);
   const [selectedDailyIso, setSelectedDailyIso] = useState(() => toIsoDate());
@@ -47,6 +52,12 @@ export function AnalyticsScreen() {
     const baseYear = Number(baseYStr) || new Date().getFullYear();
     const baseMonth = (Number(baseMStr) || 1) - 1;
     setOffset((pickedYear - baseYear) * 12 + (pickedMonthIdx - baseMonth));
+  };
+
+  const handlePickPeriodWeekDate = (pickedIso: string) => {
+    const anchorStart = addDaysIso(todayIso, -getWeekdayFromIso(todayIso));
+    const pickedStart = addDaysIso(pickedIso, -getWeekdayFromIso(pickedIso));
+    setOffset(Math.round(diffDaysIso(anchorStart, pickedStart) / 7));
   };
 
   const handlePickPeriodYear = (pickedYear: number) => {
@@ -72,7 +83,7 @@ export function AnalyticsScreen() {
   const trend = useMemo(() => {
     const trendGranularity: Exclude<AnalyticsGranularity, 'ALL' | 'DAILY'> =
       granularity === 'ALL' || granularity === 'DAILY' ? 'YEAR' : granularity;
-    const trendCount = trendGranularity === 'YEAR' ? 4 : trendGranularity === 'QUARTER' ? 4 : 6;
+    const trendCount = trendGranularity === 'YEAR' ? 4 : 6;
     const trendOffset = granularity === 'ALL' || granularity === 'DAILY' ? 0 : offset;
     return buildAnalyticsTrend(
       loans,
@@ -95,8 +106,8 @@ export function AnalyticsScreen() {
 
   const granularityOptions: { key: AnalyticsGranularity; label: string }[] = [
     { key: 'DAILY', label: t.analytics.granularityDaily },
+    { key: 'WEEK', label: t.analytics.granularityWeek },
     { key: 'MONTH', label: t.analytics.granularityMonth },
-    { key: 'QUARTER', label: t.analytics.granularityQuarter },
     { key: 'YEAR', label: t.analytics.granularityYear },
     { key: 'ALL', label: t.analytics.granularityAll },
   ];
@@ -164,29 +175,28 @@ export function AnalyticsScreen() {
             </TouchableOpacity>
           </View>
 
+          <PeriodMetricsCard
+            title={`${isoToDmy(selectedDailyIso, '/')} · ${selectedDailyWeekday}`}
+            subtitle={tFormat(t.analytics.issuedCount, {
+              count: dailyStats.loansIssuedCount,
+            })}
+            labels={{
+              principal: t.analytics.totalGiven,
+              profit: t.analytics.analyticsProfit,
+              receivable: t.analytics.analyticsReceivable,
+              upfrontCut: t.analytics.analyticsUpfrontCut,
+              collected: t.analytics.totalReturned,
+            }}
+            values={{
+              principal: dailyStats.totalGiven,
+              profit: dailyStats.issuedProfit,
+              receivable: dailyStats.totalReceivable,
+              upfrontCut: dailyStats.totalUpfrontCut,
+              collected: dailyStats.totalCollected,
+            }}
+          />
+
           <View style={styles.kpiGrid}>
-            <View style={styles.gridRow}>
-              <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
-                <Text style={styles.kpiLabel}>{t.analytics.totalGiven}</Text>
-                <Text style={[styles.kpiValue, { color: COLORS.primary }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>
-                  {formatCurrency(dailyStats.totalGiven, settings.currencySymbol)}
-                </Text>
-                <Text style={styles.kpiSub}>
-                  {tFormat(t.analytics.issuedCount, {
-                    count: dailyStats.loansIssuedCount,
-                  })}
-                </Text>
-              </View>
-
-              <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
-                <Text style={styles.kpiLabel}>{t.analytics.dailyCollected}</Text>
-                <Text style={[styles.kpiValue, { color: COLORS.primary }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>
-                  {formatCurrency(dailyStats.totalCollected, settings.currencySymbol)}
-                </Text>
-                
-              </View>
-            </View>
-
             <View style={styles.gridRow}>
               <View style={[styles.countKpiCard, { borderTopColor: COLORS.primary }]}>
                 <Text style={[styles.countKpiValue, { color: COLORS.primary }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>
@@ -210,75 +220,20 @@ export function AnalyticsScreen() {
                   {t.analytics.dailyBorrowersPending}
                 </Text>
               </View>
-
-              <View style={[styles.countKpiCard, { borderTopColor: COLORS.primary }]}>
-                <Text
-                  style={[styles.countKpiValue, { color: COLORS.primary }]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.78}
-                >
-                  {dailyStats.skippedBorrowerCount}
-                </Text>
-                <Text style={styles.countKpiLabel} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.78}>
-                  {t.analytics.dailyBorrowersSkipped}
-                </Text>
-              </View>
             </View>
           </View>
 
-          <View style={styles.card}>
-            <Text style={styles.sectionTitle}>{t.analytics.dailyBreakdownTitle}</Text>
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLbl}>{t.analytics.dailyScheduledLabel}</Text>
-              <Text style={styles.detailVal}>{dailyStats.scheduledBorrowerCount}</Text>
-            </View>
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLbl}>{t.analytics.dailyBorrowersPaid}</Text>
-              <Text style={[styles.detailVal, { color: COLORS.success }]}>
-                {dailyStats.paidBorrowerCount}
-              </Text>
-            </View>
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLbl}>{t.analytics.dailyBorrowersPending}</Text>
-              <Text style={[styles.detailVal, { color: COLORS.primary }]}>
-                {dailyStats.pendingBorrowerCount}
-              </Text>
-            </View>
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLbl}>{t.analytics.dailyBorrowersSkipped}</Text>
-              <Text style={[styles.detailVal, { color: COLORS.warning }]}>
-                {dailyStats.skippedBorrowerCount}
-              </Text>
-            </View>
-
-            <View style={styles.divider} />
-
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLbl}>{t.analytics.weeklySection}</Text>
-              <Text style={styles.detailVal}>
-                {formatCurrency(dailyStats.weeklyCollected, settings.currencySymbol)}
-              </Text>
-            </View>
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLbl}>{t.analytics.interestCollectedLabel}</Text>
-              <Text style={styles.detailVal}>
-                {formatCurrency(
-                  dailyStats.monthlyInterestCollected,
-                  settings.currencySymbol
-                )}
-              </Text>
-            </View>
-            <View style={styles.detailRow}>
-              <Text style={styles.detailLbl}>{t.analytics.principalReturnedLabel}</Text>
-              <Text style={styles.detailVal}>
-                {formatCurrency(
-                  dailyStats.monthlyPrincipalCollected,
-                  settings.currencySymbol
-                )}
-              </Text>
-            </View>
-          </View>
+          <DayActivitySections
+            dateIso={selectedDailyIso}
+            loans={loans}
+            transactions={transactions}
+            borrowers={borrowers}
+            collectedTitle={t.analytics.dailyCollectedList}
+            givenTitle={t.analytics.dailyGivenList}
+            emptyCollectedText={t.analytics.noDailyCollected}
+            emptyGivenText={t.analytics.noDailyGiven}
+            onSelectLoan={(loanId) => navigation.navigate('LoanDetail', { loanId })}
+          />
 
           <CalendarPickerModal
             visible={calendarVisible}
@@ -298,7 +253,7 @@ export function AnalyticsScreen() {
           >
             <Ionicons name="chevron-back" size={20} color={COLORS.primary} />
           </TouchableOpacity>
-          {granularity === 'MONTH' || granularity === 'YEAR' ? (
+          {granularity === 'WEEK' || granularity === 'MONTH' || granularity === 'YEAR' ? (
             <TouchableOpacity
               style={styles.calendarCenterBtn}
               onPress={() => setPeriodPickerVisible(true)}
@@ -319,40 +274,26 @@ export function AnalyticsScreen() {
         </View>
       )}
 
-      <View style={styles.kpiGrid}>
-        <View style={styles.gridRow}>
-          <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
-            <Text style={styles.kpiLabel}>{t.analytics.totalGiven}</Text>
-            <Text style={[styles.kpiValue, { color: COLORS.primary }]}>
-              {formatCurrency(stats.totalGiven, settings.currencySymbol)}
-            </Text>
-            <Text style={styles.kpiSub}>
-              {tFormat(t.analytics.issuedCount, { count: stats.loansIssuedCount })}
-            </Text>
-          </View>
-          <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
-            <Text style={styles.kpiLabel}>{t.analytics.totalReturned}</Text>
-            <Text style={[styles.kpiValue, { color: COLORS.primary }]}>
-              {formatCurrency(stats.totalReturned, settings.currencySymbol)}
-            </Text>
-          </View>
-        </View>
-
-        <View style={styles.gridRow}>
-          <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
-            <Text style={styles.kpiLabel}>{t.analytics.totalProfit}</Text>
-            <Text style={[styles.kpiValue, { color: COLORS.primary }]}>
-              {formatCurrency(stats.totalProfit, settings.currencySymbol)}
-            </Text>
-          </View>
-          <View style={[styles.kpiCard, { borderLeftColor: COLORS.primary }]}>
-            <Text style={styles.kpiLabel}>{t.analytics.netCashFlow}</Text>
-            <Text style={[styles.kpiValue, { color: COLORS.primary }]}>
-              {formatCurrency(stats.netCashFlow, settings.currencySymbol)}
-            </Text>
-          </View>
-        </View>
-      </View>
+      <PeriodMetricsCard
+        title={selectedWindow.label}
+        subtitle={tFormat(t.analytics.issuedCount, {
+          count: stats.loansIssuedCount,
+        })}
+        labels={{
+          principal: t.analytics.totalGiven,
+          profit: t.analytics.analyticsProfit,
+          receivable: t.analytics.analyticsReceivable,
+          upfrontCut: t.analytics.analyticsUpfrontCut,
+          collected: t.analytics.totalReturned,
+        }}
+        values={{
+          principal: stats.totalGiven,
+          profit: stats.issuedProfit,
+          receivable: stats.totalReceivable,
+          upfrontCut: stats.totalUpfrontCut,
+          collected: stats.totalReturned,
+        }}
+      />
 
       {/* Trend Card */}
       <View style={styles.card}>
@@ -478,8 +419,15 @@ export function AnalyticsScreen() {
 
       <CalendarPickerModal
         visible={periodPickerVisible}
-        mode={granularity === 'YEAR' ? 'year' : 'month'}
+        mode={
+          granularity === 'WEEK'
+            ? 'date'
+            : granularity === 'YEAR'
+              ? 'year'
+              : 'month'
+        }
         selectedIsoDate={selectedWindow.startIso}
+        onSelectDate={handlePickPeriodWeekDate}
         onSelectMonthYear={handlePickPeriodMonth}
         onSelectYear={handlePickPeriodYear}
         onClose={() => setPeriodPickerVisible(false)}

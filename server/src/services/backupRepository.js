@@ -1,33 +1,18 @@
 import { BackupSnapshot } from '../models/BackupSnapshot.js';
 
-function normalizeOwnerInput(ownerOrId) {
+function normalizeEmailOwner(ownerOrId) {
   if (typeof ownerOrId === 'string') {
-    const trimmed = ownerOrId.trim();
-    if (!trimmed) return { email: '', deviceId: '' };
-    if (trimmed.includes('@')) {
-      return { email: trimmed.toLowerCase(), deviceId: '' };
-    }
-    return { email: '', deviceId: trimmed };
+    const trimmed = ownerOrId.trim().toLowerCase();
+    return trimmed.includes('@') ? trimmed : '';
   }
-  const email =
-    typeof ownerOrId?.email === 'string' ? ownerOrId.email.trim().toLowerCase() : '';
-  const deviceId =
-    typeof ownerOrId?.deviceId === 'string' ? ownerOrId.deviceId.trim() : '';
-  return { email, deviceId };
+  return typeof ownerOrId?.email === 'string'
+    ? ownerOrId.email.trim().toLowerCase()
+    : '';
 }
 
 function buildOwnerQuery(ownerOrId) {
-  const { email, deviceId } = normalizeOwnerInput(ownerOrId);
-  if (email && deviceId) {
-    return { $or: [{ email }, { deviceId }] };
-  }
-  if (email) {
-    return { email };
-  }
-  if (deviceId) {
-    return { deviceId };
-  }
-  return null;
+  const email = normalizeEmailOwner(ownerOrId);
+  return email ? { email } : null;
 }
 
 /**
@@ -40,11 +25,7 @@ export function createMongoBackupRepository(maxSnapshotsPerAccount = 30) {
 
       // Prune old snapshots beyond retention limit to keep Atlas free-tier lean.
       const limit = Number(maxSnapshotsPerAccount) || 30;
-      const retentionQuery = payload.email
-        ? { email: payload.email }
-        : payload.deviceId
-          ? { deviceId: payload.deviceId }
-          : null;
+      const retentionQuery = payload.email ? { email: payload.email } : null;
 
       if (limit > 0 && retentionQuery) {
         const extraDocs = await BackupSnapshot.find(retentionQuery)
@@ -63,27 +44,6 @@ export function createMongoBackupRepository(maxSnapshotsPerAccount = 30) {
       return doc.toObject();
     },
 
-    async claimLegacySnapshots({ email, deviceId }) {
-      const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
-      const cleanDeviceId = typeof deviceId === 'string' ? deviceId.trim() : '';
-      if (!cleanEmail || !cleanDeviceId) {
-        return { matchedCount: 0, modifiedCount: 0 };
-      }
-
-      const result = await BackupSnapshot.updateMany(
-        {
-          deviceId: cleanDeviceId,
-          $or: [{ email: { $exists: false } }, { email: '' }, { email: null }],
-        },
-        { $set: { email: cleanEmail } }
-      );
-
-      return {
-        matchedCount: result.matchedCount ?? 0,
-        modifiedCount: result.modifiedCount ?? 0,
-      };
-    },
-
     async getLatestSnapshot(ownerOrId) {
       const query = buildOwnerQuery(ownerOrId);
       if (!query) return null;
@@ -96,7 +56,7 @@ export function createMongoBackupRepository(maxSnapshotsPerAccount = 30) {
       return BackupSnapshot.find(query)
         .sort({ createdAt: -1 })
         .limit(limit)
-        .select('email deviceId appVersion schemaVersion clientTimestamp note stats createdAt')
+        .select('email appVersion schemaVersion clientTimestamp note stats createdAt')
         .lean();
     },
 

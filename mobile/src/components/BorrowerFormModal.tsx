@@ -10,9 +10,11 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText as Text, AppTextInput as TextInput } from './ScaledText';
 import { useApp } from '../context/AppContext';
 import { upsertBorrower } from '../db/repository';
+import { useAndroidKeyboardHeight } from '../hooks/useAndroidKeyboardHeight';
 import { COLORS } from '../theme/colors';
 import { Borrower, WeekdayIndex } from '../types/domain';
 import {
@@ -35,12 +37,20 @@ export function BorrowerFormModal({
   onClose,
   onSaved,
 }: Props) {
-  const { settings, t, refreshAll } = useApp();
+  const {
+    settings,
+    t,
+    refreshAll,
+    lastBorrowerCollectionDay,
+    setLastBorrowerCollectionDay,
+  } = useApp();
+  const insets = useSafeAreaInsets();
+  const keyboardHeight = useAndroidKeyboardHeight();
   const [name, setName] = useState('');
   const [secondName, setSecondName] = useState('');
   const [phoneNumbers, setPhoneNumbers] = useState<string[]>(['']);
   const [collectionDay, setCollectionDay] = useState<WeekdayIndex>(
-    settings.mainCollectionDay
+    lastBorrowerCollectionDay ?? settings.mainCollectionDay
   );
   const [dayPickerVisible, setDayPickerVisible] = useState(false);
   const [notes, setNotes] = useState('');
@@ -59,12 +69,12 @@ export function BorrowerFormModal({
         setName('');
         setSecondName('');
         setPhoneNumbers(['']);
-        setCollectionDay(settings.mainCollectionDay);
+        setCollectionDay(lastBorrowerCollectionDay ?? settings.mainCollectionDay);
         setNotes('');
       }
       setDayPickerVisible(false);
     }
-  }, [visible, editingBorrower, settings.mainCollectionDay]);
+  }, [visible, editingBorrower, lastBorrowerCollectionDay, settings.mainCollectionDay]);
 
   const handleSave = async () => {
     if (!name.trim()) {
@@ -82,8 +92,11 @@ export function BorrowerFormModal({
         notes,
       });
       await refreshAll();
-      onSaved?.(saved);
       onClose();
+      if (!editingBorrower) {
+        setLastBorrowerCollectionDay(saved.collectionDay);
+      }
+      onSaved?.(saved);
     } catch (err) {
       Alert.alert(t.common.error, (err as Error).message);
     } finally {
@@ -94,10 +107,18 @@ export function BorrowerFormModal({
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <KeyboardAvoidingView
-        style={styles.backdrop}
+        style={[
+          styles.backdrop,
+          keyboardHeight > 0 && { paddingBottom: keyboardHeight },
+        ]}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <View style={styles.sheet}>
+        <View
+          style={[
+            styles.sheet,
+            { paddingBottom: keyboardHeight > 0 ? 16 : Math.max(20, insets.bottom + 12) },
+          ]}
+        >
           <View style={styles.header}>
             <Text style={styles.title}>
               {editingBorrower ? t.borrowers.editTitle : t.borrowers.addTitle}

@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Vasool Book",
+    "name": "VGS Vasool Book",
     "slug": "vasool-book",
     "version": "1.0.0",
     "icon": "./assets/icon.png",
@@ -22,7 +22,7 @@
     "ios": {
       "supportsTablet": true,
       "infoPlist": {
-        "NSFaceIDUsageDescription": "Use Face ID or Touch ID to unlock your Vasool Book ledger."
+        "NSFaceIDUsageDescription": "Use Face ID or Touch ID to unlock your VGS Vasool Book ledger."
       }
     },
     "plugins": [
@@ -30,13 +30,14 @@
       [
         "expo-local-authentication",
         {
-          "faceIDPermission": "Allow Vasool Book to unlock with Face ID."
+          "faceIDPermission": "Allow VGS Vasool Book to unlock with Face ID."
         }
       ],
       "expo-asset",
       "expo-font",
       "expo-background-task",
-      "expo-secure-store"
+      "expo-secure-store",
+      "expo-sharing"
     ]
   }
 }

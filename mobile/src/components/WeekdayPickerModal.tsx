@@ -7,6 +7,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText as Text } from './ScaledText';
 import { useApp } from '../context/AppContext';
 import { COLORS } from '../theme/colors';
@@ -43,6 +44,7 @@ export function WeekdayPickerModal({
   onClose,
 }: Props) {
   const { settings, t } = useApp();
+  const insets = useSafeAreaInsets();
 
   return (
     <Modal
@@ -58,7 +60,7 @@ export function WeekdayPickerModal({
       >
         <TouchableOpacity
           activeOpacity={1}
-          style={styles.sheet}
+          style={[styles.sheet, { paddingBottom: Math.max(20, insets.bottom + 12) }]}
           onPress={() => {}}
         >
           <View style={styles.handle} />

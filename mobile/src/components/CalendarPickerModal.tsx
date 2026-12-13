@@ -6,6 +6,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText as Text } from './ScaledText';
 import { useApp } from '../context/AppContext';
 import { tFormat } from '../i18n';
@@ -55,6 +56,7 @@ export const CalendarPickerModal: React.FC<CalendarPickerModalProps> = ({
   onClose,
 }) => {
   const { settings, t } = useApp();
+  const insets = useSafeAreaInsets();
 
   const validSelectedIso = useMemo(
     () => (isValidIsoDate(selectedIsoDate) ? selectedIsoDate : toIsoDate()),
@@ -191,7 +193,7 @@ export const CalendarPickerModal: React.FC<CalendarPickerModalProps> = ({
           activeOpacity={1}
           onPress={onClose}
         />
-        <View style={styles.sheet}>
+        <View style={[styles.sheet, { paddingBottom: Math.max(20, insets.bottom + 12) }]}>
           <View style={styles.handle} />
           <View style={styles.header}>
             <Text style={styles.title}>

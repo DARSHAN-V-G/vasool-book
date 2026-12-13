@@ -18,7 +18,6 @@ import {
 } from '../db/repository';
 import { getTranslations, TranslationKeys } from '../i18n';
 import {
-  claimLegacyDeviceBackups,
   hasPendingBackupChanges,
   isValidBackupEmail,
   runAutoBackupIfNeeded,
@@ -41,6 +40,7 @@ import {
   DashboardMetrics,
   Loan,
   LoanTransaction,
+  WeekdayIndex,
 } from '../types/domain';
 import { toIsoDate } from '../utils/format';
 
@@ -65,6 +65,8 @@ interface AppContextValue {
   metrics: DashboardMetrics;
   refreshAll: () => Promise<void>;
   updateAppSettings: (patch: Partial<AppSettings>) => Promise<void>;
+  lastBorrowerCollectionDay: WeekdayIndex | null;
+  setLastBorrowerCollectionDay: (day: WeekdayIndex | null) => void;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -78,10 +80,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   pinEnabled: false,
   pinHash: null,
   biometricEnabled: false,
-  backupServerUrl: 'http://192.168.1.10:4000',
+  backupServerUrl: 'https://vasool-book.onrender.com',
   backupEmail: '',
   syncSecret: '',
-  deviceId: 'default-financier',
   lastBackupAt: null,
   lastLocalChangeAt: null,
 };
@@ -116,8 +117,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [autoSyncStatus, setAutoSyncStatus] = useState<AutoSyncStatus>('idle');
   const [authSession, setAuthSession] = useState<GoogleAuthSession | null>(null);
   const [startupAuthComplete, setStartupAuthComplete] = useState(false);
+  const [lastBorrowerCollectionDay, setLastBorrowerCollectionDay] =
+    useState<WeekdayIndex | null>(null);
   const lastAutoAttemptAtRef = useRef<number>(0);
-  const backgroundedAtRef = useRef<number>(0);
   const authPromptActiveRef = useRef<boolean>(false);
 
   const deriveSyncStatus = useCallback(
@@ -248,26 +250,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
 
     const appStateSub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'background') {
-        if (!authPromptActiveRef.current) {
-          backgroundedAtRef.current = Date.now();
-        }
-        attemptPeriodicAutoSync(false);
-      } else if (nextState === 'active') {
-        const bgAt = backgroundedAtRef.current;
-        backgroundedAtRef.current = 0;
-        if (bgAt > 0 && Date.now() - bgAt >= 2000 && !authPromptActiveRef.current) {
-          getSettings()
-            .then((latest) => {
-              const hasLock =
-                (latest.pinEnabled && Boolean(latest.pinHash)) ||
-                latest.biometricEnabled;
-              if (hasLock) {
-                setIsLocked(true);
-              }
-            })
-            .catch(() => {});
-        }
+      if (nextState === 'background' || nextState === 'active') {
         attemptPeriodicAutoSync(false);
       }
     });
@@ -287,6 +270,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async (patch: Partial<AppSettings>) => {
       const updated = await persistSettings(patch);
       setSettings(updated);
+      if (patch.mainCollectionDay !== undefined) {
+        setLastBorrowerCollectionDay(null);
+      }
       setAutoSyncStatus(deriveSyncStatus(updated, authSession));
     },
     [authSession, deriveSyncStatus]
@@ -304,16 +290,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const targetUrl = (serverUrlOverride ?? currentSettings.backupServerUrl).trim();
         const outcome = await signInWithGoogleAndVerifyServer(targetUrl);
         if (!outcome.cancelled) {
-          if (currentSettings.deviceId) {
-            try {
-              await claimLegacyDeviceBackups(
-                { ...currentSettings, backupServerUrl: targetUrl },
-                currentSettings.deviceId
-              );
-            } catch {
-              // Claim will also execute automatically on next upload
-            }
-          }
           await loadData(false);
         }
         return outcome;
@@ -356,6 +332,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       metrics,
       refreshAll,
       updateAppSettings,
+      lastBorrowerCollectionDay,
+      setLastBorrowerCollectionDay,
     }),
     [
       ready,
@@ -376,6 +354,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       metrics,
       refreshAll,
       updateAppSettings,
+      lastBorrowerCollectionDay,
     ]
   );
 

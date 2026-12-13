@@ -264,6 +264,11 @@ export function BorrowersScreen() {
       <BorrowerFormModal
         visible={showAddModal || editingBorrower !== null}
         editingBorrower={editingBorrower}
+        onSaved={(saved) => {
+          if (!editingBorrower) {
+            navigation.navigate('BorrowerDetail', { borrowerId: saved.id });
+          }
+        }}
         onClose={() => {
           setShowAddModal(false);
           setEditingBorrower(null);

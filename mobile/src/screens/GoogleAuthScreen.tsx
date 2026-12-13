@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as LocalAuthentication from 'expo-local-authentication';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -16,6 +16,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppText as Text, AppTextInput as TextInput } from '../components/ScaledText';
 import { useApp } from '../context/AppContext';
 import { hashPin } from '../db/repository';
+import { useAndroidKeyboardHeight } from '../hooks/useAndroidKeyboardHeight';
 import { tFormat } from '../i18n';
 import {
   checkLatestCloudBackupSummary,
@@ -49,6 +50,21 @@ export function GoogleAuthScreen() {
   const [pinInput, setPinInput] = useState('');
   const [enableBiometric, setEnableBiometric] = useState(false);
   const [biometricSupported, setBiometricSupported] = useState(false);
+
+  const keyboardHeight = useAndroidKeyboardHeight();
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+
+  const scrollToBottomSoon = () => {
+    setTimeout(() => {
+      scrollRef.current?.scrollToEnd({ animated: true });
+    }, 100);
+  };
+
+  useEffect(() => {
+    if (keyboardHeight > 0 && (showServerConfig || stage === 'LOCK_SETUP')) {
+      scrollToBottomSoon();
+    }
+  }, [keyboardHeight, showServerConfig, stage]);
 
   useEffect(() => {
     setServerUrl(settings.backupServerUrl);
@@ -172,10 +188,19 @@ export function GoogleAuthScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <KeyboardAvoidingView
-        style={{ flex: 1 }}
+        style={[
+          { flex: 1 },
+          keyboardHeight > 0 && { paddingBottom: keyboardHeight },
+        ]}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <ScrollView
+          ref={scrollRef}
+          horizontal={false}
+          showsHorizontalScrollIndicator={false}
+          showsVerticalScrollIndicator={false}
+          bounces={false}
+          overScrollMode="never"
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
         >
@@ -292,8 +317,11 @@ export function GoogleAuthScreen() {
                       style={styles.input}
                       autoCapitalize="none"
                       autoCorrect={false}
+                      keyboardType="url"
+                      returnKeyType="done"
                       value={serverUrl}
                       onChangeText={setServerUrl}
+                      onFocus={scrollToBottomSoon}
                       placeholder={t.settings.serverUrlPlaceholder}
                       placeholderTextColor={COLORS.textMuted}
                     />
@@ -360,6 +388,7 @@ export function GoogleAuthScreen() {
                   secureTextEntry
                   value={pinInput}
                   onChangeText={setPinInput}
+                  onFocus={scrollToBottomSoon}
                   placeholder={t.settings.setPinPlaceholder}
                   placeholderTextColor={COLORS.textMuted}
                 />
@@ -412,9 +441,11 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: COLORS.bg,
+    overflow: 'hidden',
   },
   scrollContent: {
     flexGrow: 1,
+    width: '100%',
     justifyContent: 'center',
     padding: 20,
   },
@@ -445,6 +476,8 @@ const styles = StyleSheet.create({
     color: COLORS.primary,
   },
   card: {
+    width: '100%',
+    overflow: 'hidden',
     backgroundColor: COLORS.surface,
     borderRadius: 18,
     padding: 22,
@@ -519,6 +552,7 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
   },
   serverBox: {
+    width: '100%',
     marginTop: 8,
     backgroundColor: COLORS.surfaceMuted,
     borderRadius: 10,
@@ -533,6 +567,7 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   input: {
+    width: '100%',
     borderWidth: 1,
     borderColor: COLORS.border,
     borderRadius: 10,

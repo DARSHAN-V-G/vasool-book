@@ -102,6 +102,13 @@ async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
       `INSERT INTO app_settings (id, device_id) VALUES (1, ?)`,
       [defaultDeviceId]
     );
+  } else {
+    await db.runAsync(
+      `UPDATE app_settings
+       SET backup_server_url = 'https://vasool-book.onrender.com'
+       WHERE id = 1
+         AND (backup_server_url IS NULL OR backup_server_url = '' OR backup_server_url = 'http://192.168.1.10:4000')`
+    );
   }
   return db;
 }

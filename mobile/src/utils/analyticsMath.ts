@@ -9,17 +9,19 @@ import {
 } from './format';
 import { getFirstDueDate } from './loanMath';
 
-export type AnalyticsGranularity = 'DAILY' | 'MONTH' | 'QUARTER' | 'YEAR' | 'ALL';
+export type AnalyticsGranularity = 'DAILY' | 'WEEK' | 'MONTH' | 'YEAR' | 'ALL';
 
 export interface DailyAnalytics {
   dateIso: string;
   loansIssuedCount: number;
   totalGiven: number;
+  issuedProfit: number;
+  totalReceivable: number;
+  totalUpfrontCut: number;
   totalCashHanded: number;
   totalCollected: number;
   paidBorrowerCount: number;
   pendingBorrowerCount: number;
-  skippedBorrowerCount: number;
   scheduledBorrowerCount: number;
   weeklyCollected: number;
   monthlyInterestCollected: number;
@@ -39,6 +41,9 @@ export interface PeriodAnalytics {
   weeklyLoansIssuedCount: number;
   monthlyLoansIssuedCount: number;
   totalGiven: number;
+  issuedProfit: number;
+  totalReceivable: number;
+  totalUpfrontCut: number;
   totalCashHanded: number;
   weeklyGiven: number;
   monthlyGiven: number;
@@ -97,23 +102,16 @@ export function getPeriodWindow(
     };
   }
 
-  if (granularity === 'QUARTER') {
-    const baseQ = Math.floor(baseMonth / 3); // 0..3
-    const totalQ = baseYear * 4 + baseQ + offset;
-    const year = Math.floor(totalQ / 4);
-    const qIdx = ((totalQ % 4) + 4) % 4; // 0..3
-    const startMonthIdx = qIdx * 3;
-    const endMonthIdx = startMonthIdx + 2;
-    const lastDay = new Date(year, endMonthIdx + 1, 0).getDate();
-    const yy = String(year).slice(-2);
-    const startMm = String(startMonthIdx + 1).padStart(2, '0');
-    const endMm = String(endMonthIdx + 1).padStart(2, '0');
-
+  if (granularity === 'WEEK') {
+    const shifted = addDaysIso(anchorIso, offset * 7);
+    const dow = getWeekdayFromIso(shifted);
+    const startIso = addDaysIso(shifted, -dow);
+    const endIso = addDaysIso(startIso, 6);
     return {
-      key: `${year}-Q${qIdx + 1}`,
-      label: `Q${qIdx + 1} ${yy} (${startMm}–${endMm})`,
-      startIso: `${year}-${startMm}-01`,
-      endIso: `${year}-${endMm}-${String(lastDay).padStart(2, '0')}`,
+      key: startIso,
+      label: `${isoToDmy(startIso, '/')} – ${isoToDmy(endIso, '/')}`,
+      startIso,
+      endIso,
     };
   }
 
@@ -143,20 +141,32 @@ export function computePeriodAnalytics(
   let monthlyLoansIssuedCount = 0;
   let weeklyGiven = 0;
   let monthlyGiven = 0;
+  let issuedProfit = 0;
+  let totalReceivable = 0;
+  let totalUpfrontCut = 0;
+  let totalDisbursed = 0;
   let totalCashHanded = 0;
   let monthlyUpfrontProfit = 0;
 
   for (const loan of loans) {
     if (loan.startDate >= window.startIso && loan.startDate <= window.endIso) {
       loansIssuedCount += 1;
+      const loanInterest = Math.max(
+        0,
+        roundMoney(loan.totalPayable - loan.requestedAmount)
+      );
+      issuedProfit = roundMoney(issuedProfit + loanInterest);
+      totalReceivable = roundMoney(totalReceivable + loan.totalPayable);
+      totalUpfrontCut = roundMoney(totalUpfrontCut + loan.upfrontDeduction);
+      totalDisbursed = roundMoney(totalDisbursed + loan.disbursedAmount);
       totalCashHanded = roundMoney(totalCashHanded + loan.netCashHanded);
       if (loan.loanType === 'MONTHLY_INTEREST') {
         monthlyLoansIssuedCount += 1;
-        monthlyGiven = roundMoney(monthlyGiven + loan.disbursedAmount);
+        monthlyGiven = roundMoney(monthlyGiven + loan.requestedAmount);
         monthlyUpfrontProfit = roundMoney(monthlyUpfrontProfit + loan.upfrontDeduction);
       } else {
         weeklyLoansIssuedCount += 1;
-        weeklyGiven = roundMoney(weeklyGiven + loan.disbursedAmount);
+        weeklyGiven = roundMoney(weeklyGiven + loan.requestedAmount);
       }
     }
   }
@@ -191,7 +201,7 @@ export function computePeriodAnalytics(
   );
   const monthlyProfit = roundMoney(monthlyInterestReturned + monthlyUpfrontProfit);
   const totalProfit = roundMoney(weeklyProfit + monthlyProfit);
-  const netCashFlow = roundMoney(totalReturned - totalGiven);
+  const netCashFlow = roundMoney(totalReturned - totalDisbursed);
 
   return {
     window,
@@ -199,6 +209,9 @@ export function computePeriodAnalytics(
     weeklyLoansIssuedCount,
     monthlyLoansIssuedCount,
     totalGiven,
+    issuedProfit,
+    totalReceivable,
+    totalUpfrontCut,
     totalCashHanded,
     weeklyGiven,
     monthlyGiven,
@@ -235,7 +248,7 @@ export function buildAnalyticsTrend(
 
 /**
  * Compute daily metrics for an exact calendar date (`YYYY-MM-DD`):
- * total given, total collected, borrowers who paid, borrowers pending, and borrowers who skipped.
+ * total given, total collected, borrowers who paid, and scheduled borrowers who have not paid.
  */
 export function computeDailyAnalytics(
   loans: Loan[],
@@ -248,6 +261,9 @@ export function computeDailyAnalytics(
 
   let loansIssuedCount = 0;
   let totalGiven = 0;
+  let issuedProfit = 0;
+  let totalReceivable = 0;
+  let totalUpfrontCut = 0;
   let totalCashHanded = 0;
 
   const scheduledBorrowerIds = new Set<string>();
@@ -255,7 +271,14 @@ export function computeDailyAnalytics(
   for (const loan of loans) {
     if (loan.startDate === targetDateIso) {
       loansIssuedCount += 1;
-      totalGiven = roundMoney(totalGiven + loan.disbursedAmount);
+      const loanInterest = Math.max(
+        0,
+        roundMoney(loan.totalPayable - loan.requestedAmount)
+      );
+      totalGiven = roundMoney(totalGiven + loan.requestedAmount);
+      issuedProfit = roundMoney(issuedProfit + loanInterest);
+      totalReceivable = roundMoney(totalReceivable + loan.totalPayable);
+      totalUpfrontCut = roundMoney(totalUpfrontCut + loan.upfrontDeduction);
       totalCashHanded = roundMoney(totalCashHanded + loan.netCashHanded);
     }
 
@@ -279,16 +302,10 @@ export function computeDailyAnalytics(
   let monthlyPrincipalCollected = 0;
 
   const paidBorrowerIds = new Set<string>();
-  const missedBorrowerIds = new Set<string>();
 
   for (const tx of transactions) {
     if (tx.txDate !== targetDateIso) continue;
-    if (tx.type === 'SETTLED_BY_RENEWAL') continue;
-
-    if (tx.type === 'MISSED') {
-      missedBorrowerIds.add(tx.borrowerId);
-      continue;
-    }
+    if (tx.type === 'SETTLED_BY_RENEWAL' || tx.type === 'MISSED') continue;
 
     paidBorrowerIds.add(tx.borrowerId);
     totalCollected = roundMoney(totalCollected + tx.amount);
@@ -305,16 +322,9 @@ export function computeDailyAnalytics(
     }
   }
 
-  let skippedBorrowerCount = 0;
-  for (const borrowerId of missedBorrowerIds) {
-    if (!paidBorrowerIds.has(borrowerId)) {
-      skippedBorrowerCount += 1;
-    }
-  }
-
   let pendingBorrowerCount = 0;
   for (const borrowerId of scheduledBorrowerIds) {
-    if (!paidBorrowerIds.has(borrowerId) && !missedBorrowerIds.has(borrowerId)) {
+    if (!paidBorrowerIds.has(borrowerId)) {
       pendingBorrowerCount += 1;
     }
   }
@@ -323,14 +333,76 @@ export function computeDailyAnalytics(
     dateIso: targetDateIso,
     loansIssuedCount,
     totalGiven,
+    issuedProfit,
+    totalReceivable,
+    totalUpfrontCut,
     totalCashHanded,
     totalCollected,
     paidBorrowerCount: paidBorrowerIds.size,
     pendingBorrowerCount,
-    skippedBorrowerCount,
     scheduledBorrowerCount: scheduledBorrowerIds.size,
     weeklyCollected,
     monthlyInterestCollected,
     monthlyPrincipalCollected,
   };
+}
+
+export interface CurrentWeekSummary {
+  window: PeriodWindow;
+  weeklyPrincipal: number;
+  weeklyProfit: number;
+  totalReceivable: number;
+  weeklyUpfrontCut: number;
+  weeklyCollection: number;
+}
+
+/**
+ * Compute Dashboard "This Week Summary" strictly for the current Sun–Sat week.
+ */
+export function computeCurrentWeekSummary(
+  loans: Loan[],
+  transactions: LoanTransaction[],
+  anchorIso: string = toIsoDate(),
+  language: AppLanguage = 'en'
+): CurrentWeekSummary {
+  const window = getPeriodWindow('WEEK', anchorIso, 0, language);
+  const stats = computePeriodAnalytics(loans, transactions, window);
+  return {
+    window: stats.window,
+    weeklyPrincipal: stats.totalGiven,
+    weeklyProfit: stats.issuedProfit,
+    totalReceivable: stats.totalReceivable,
+    weeklyUpfrontCut: stats.totalUpfrontCut,
+    weeklyCollection: stats.totalReturned,
+  };
+}
+
+export interface DayActivity {
+  givenLoans: Loan[];
+  collectedTransactions: LoanTransaction[];
+}
+
+/**
+ * Return all loans issued on `dateIso` and all cash collections received on `dateIso`.
+ */
+export function getDayActivity(
+  loans: Loan[],
+  transactions: LoanTransaction[],
+  dateIso: string
+): DayActivity {
+  const givenLoans = loans
+    .filter((l) => l.startDate === dateIso)
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+  const collectedTransactions = transactions
+    .filter(
+      (tx) =>
+        tx.txDate === dateIso &&
+        (tx.type === 'PAYMENT' ||
+          tx.type === 'INTEREST_PAYMENT' ||
+          tx.type === 'PRINCIPAL_RETURN')
+    )
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+  return { givenLoans, collectedTransactions };
 }

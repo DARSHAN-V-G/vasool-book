@@ -303,8 +303,13 @@ export function BorrowerDetailScreen() {
         <View style={styles.cardFooter}>
           <Text style={styles.footerMeta}>
             {isMonthly
-              ? `${t.collections.interestEarned}: ${formatCurrency(
+              ? `${tFormat(t.collections.monthsPassedShort, {
+                  count: monthlyProgress?.monthsElapsed ?? 0,
+                })} · ${t.collections.interestEarned}: ${formatCurrency(
                   loan.interestPaidTotal,
+                  settings.currencySymbol
+                )} · ${t.collections.pendingInterestShort}: ${formatCurrency(
+                  monthlyProgress?.pendingInterestTotal ?? 0,
                   settings.currencySymbol
                 )}`
               : `${tFormat(t.collections.weekProgress, {

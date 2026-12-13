@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
-import React, { useLayoutEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Modal,
   ScrollView,
@@ -9,8 +9,10 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText as Text, AppTextInput as TextInput } from '../components/ScaledText';
 import { CollectionModal } from '../components/CollectionModal';
+import { WeeklySummaryCards } from '../components/WeeklySummaryCards';
 import { WeekdayPickerModal } from '../components/WeekdayPickerModal';
 import { useApp } from '../context/AppContext';
 import { tFormat } from '../i18n';
@@ -29,7 +31,7 @@ import {
   computeWeeklySummaryByDay,
 } from '../utils/loanMath';
 
-type StatusFilter = 'ALL' | 'PENDING' | 'PAID' | 'MISSED' | 'EXTENDED';
+type StatusFilter = 'ALL' | 'PENDING' | 'PAID' | 'EXTENDED';
 type RouteMode = 'WEEKLY' | 'MONTHLY';
 
 interface DateSection<T> {
@@ -62,6 +64,7 @@ function groupByGivenDate<T extends { loan: Loan; borrower?: Borrower }>(
 export function CollectionsScreen() {
   const { settings, t, borrowers, loans, transactions } = useApp();
   const navigation = useNavigation<any>();
+  const insets = useSafeAreaInsets();
   const todayDow = new Date().getDay() as WeekdayIndex;
 
   const [routeMode, setRouteMode] = useState<RouteMode>('WEEKLY');
@@ -76,38 +79,6 @@ export function CollectionsScreen() {
     borrower: Borrower;
     txs: LoanTransaction[];
   } | null>(null);
-
-  useLayoutEffect(() => {
-    navigation.setOptions({
-      headerRight: () =>
-        routeMode === 'WEEKLY' ? (
-          <TouchableOpacity
-            style={[
-              styles.headerSheetBtn,
-              selectedDay === 'ALL' && styles.sheetBtnDisabled,
-            ]}
-            disabled={selectedDay === 'ALL'}
-            onPress={() =>
-              navigation.navigate('CollectionSheet', { day: selectedDay })
-            }
-          >
-            <Ionicons
-              name="grid-outline"
-              size={14}
-              color={selectedDay === 'ALL' ? COLORS.textMuted : COLORS.primary}
-            />
-            <Text
-              style={[
-                styles.sheetBtnText,
-                selectedDay === 'ALL' && styles.sheetBtnTextDisabled,
-              ]}
-            >
-              {t.collections.sheetViewBtn}
-            </Text>
-          </TouchableOpacity>
-        ) : null,
-    });
-  }, [navigation, routeMode, selectedDay, t]);
 
   const borrowerMap = useMemo(
     () => new Map(borrowers.map((b) => [b.id, b])),
@@ -156,7 +127,6 @@ export function CollectionsScreen() {
         }
         if (statusFilter === 'PENDING') return item.progress.thisWeekStatus === 'PENDING';
         if (statusFilter === 'PAID') return item.progress.thisWeekStatus === 'PAID';
-        if (statusFilter === 'MISSED') return item.progress.thisWeekStatus === 'MISSED';
         if (statusFilter === 'EXTENDED') return item.progress.isExtendedPastTarget;
         return true;
       });
@@ -209,75 +179,10 @@ export function CollectionsScreen() {
     );
   };
 
-  const renderSummaryMetrics = (
-    requested: number,
-    upfrontCut: number,
-    disbursed: number,
-    remaining: number
-  ) => (
-    <View style={styles.summaryMetricsRow}>
-      <View style={styles.summaryMetricCol}>
-        <Text style={styles.summaryMetricLbl}>{t.collections.summaryColAsked}</Text>
-        <Text
-          style={styles.summaryMetricVal}
-          numberOfLines={1}
-          adjustsFontSizeToFit
-          minimumFontScale={0.78}
-        >
-          {formatCurrency(requested, settings.currencySymbol)}
-        </Text>
-      </View>
-
-      {showSummaryCut && (
-        <>
-          <View style={styles.summaryMetricCol}>
-            <Text style={styles.summaryMetricLbl}>{t.loanDetail.upfrontCut}</Text>
-            <Text
-              style={[styles.summaryMetricVal, { color: COLORS.warning }]}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.78}
-            >
-              {formatCurrency(upfrontCut, settings.currencySymbol)}
-            </Text>
-          </View>
-          <View style={styles.summaryMetricCol}>
-            <Text style={styles.summaryMetricLbl}>
-              {t.collections.summaryColGivenOut}
-            </Text>
-            <Text
-              style={[styles.summaryMetricVal, { color: COLORS.accent }]}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.78}
-            >
-              {formatCurrency(disbursed, settings.currencySymbol)}
-            </Text>
-          </View>
-        </>
-      )}
-
-      <View style={[styles.summaryMetricCol, { alignItems: 'flex-end' }]}>
-        <Text style={styles.summaryMetricLbl}>
-          {t.collections.summaryColYetToReceive}
-        </Text>
-        <Text
-          style={[styles.summaryMetricVal, { color: COLORS.primary }]}
-          numberOfLines={1}
-          adjustsFontSizeToFit
-          minimumFontScale={0.78}
-        >
-          {formatCurrency(remaining, settings.currencySymbol)}
-        </Text>
-      </View>
-    </View>
-  );
-
   const filterChips: { key: StatusFilter; label: string }[] = [
     { key: 'ALL', label: t.collections.filterAll },
     { key: 'PENDING', label: t.collections.filterPending },
     { key: 'PAID', label: t.collections.filterPaid },
-    { key: 'MISSED', label: t.collections.filterMissed },
     { key: 'EXTENDED', label: t.collections.filterExtended },
   ];
 
@@ -423,6 +328,10 @@ export function CollectionsScreen() {
                     <Text style={styles.borrowerMeta}>
                       {tFormat(t.collections.monthlyDueDay, {
                         day: loan.monthlyDueDay,
+                      })}{' '}
+                      ·{' '}
+                      {tFormat(t.collections.monthsPassedShort, {
+                        count: monthlyProgress.monthsElapsed,
                       })}
                     </Text>
                   </View>
@@ -471,6 +380,18 @@ export function CollectionsScreen() {
                   </View>
                 </View>
 
+                {monthlyProgress.pendingInterestTotal > 0 && (
+                  <View style={[styles.badge, { backgroundColor: COLORS.warningLight }]}>
+                    <Text style={[styles.badgeText, { color: COLORS.warning }]}>
+                      {t.collections.pendingInterestShort}:{' '}
+                      {formatCurrency(
+                        monthlyProgress.pendingInterestTotal,
+                        settings.currencySymbol
+                      )}{' '}
+                      / {formatCurrency(monthlyProgress.totalInterestDue, settings.currencySymbol)}
+                    </Text>
+                  </View>
+                )}
                 {monthlyProgress.thisMonthStatus === 'PAID' && (
                   <View style={[styles.badge, { backgroundColor: COLORS.successLight }]}>
                     <Text style={[styles.badgeText, { color: COLORS.success }]}>
@@ -492,13 +413,6 @@ export function CollectionsScreen() {
                           settings.currencySymbol
                         ),
                       })}
-                    </Text>
-                  </View>
-                )}
-                {monthlyProgress.thisMonthStatus === 'MISSED' && (
-                  <View style={[styles.badge, { backgroundColor: COLORS.warningLight }]}>
-                    <Text style={[styles.badgeText, { color: COLORS.warning }]}>
-                      • {t.status.MISSED}
                     </Text>
                   </View>
                 )}
@@ -597,13 +511,6 @@ export function CollectionsScreen() {
                     </Text>
                   </View>
                 )}
-                {progress.thisWeekStatus === 'MISSED' && (
-                  <View style={[styles.badge, { backgroundColor: COLORS.warningLight }]}>
-                    <Text style={[styles.badgeText, { color: COLORS.warning }]}>
-                      • {t.collections.missedBadge}
-                    </Text>
-                  </View>
-                )}
               </TouchableOpacity>
             );
           }}
@@ -640,7 +547,7 @@ export function CollectionsScreen() {
             activeOpacity={1}
             onPress={() => setSummaryVisible(false)}
           />
-          <View style={styles.modalSheet}>
+          <View style={[styles.modalSheet, { paddingBottom: Math.max(24, insets.bottom + 12) }]}>
             <View style={styles.modalHandle} />
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>{t.collections.summaryModalTitle}</Text>
@@ -672,62 +579,12 @@ export function CollectionsScreen() {
             </View>
 
             <ScrollView showsVerticalScrollIndicator={false}>
-              {weeklySummary.rows.map((row) => {
-                const isToday = row.day === todayDow;
-                const isSelected = selectedDay === row.day;
-                return (
-                  <View
-                    key={row.day}
-                    style={[
-                      styles.summaryDayCard,
-                      (isToday || isSelected) && styles.summaryDayCardHighlight,
-                    ]}
-                  >
-                    <View style={styles.summaryDayHeader}>
-                      <View style={styles.summaryDayTitleWrap}>
-                        <Text style={styles.summaryDayName}>
-                          {getWeekdayName(row.day, settings.language)}
-                        </Text>
-                        {isToday && (
-                          <View style={styles.summaryTodayBadge}>
-                            <Text style={styles.summaryTodayText}>{t.common.today}</Text>
-                          </View>
-                        )}
-                      </View>
-                      <Text style={styles.summaryLoanCount}>
-                        {tFormat(t.collections.summaryLoansCount, {
-                          count: row.loanCount,
-                        })}
-                      </Text>
-                    </View>
-
-                    {renderSummaryMetrics(
-                      row.requestedTotal,
-                      row.upfrontCutTotal,
-                      row.disbursedTotal,
-                      row.remainingTotal
-                    )}
-                  </View>
-                );
-              })}
-
-              <View style={styles.summaryTotalCard}>
-                <View style={styles.summaryDayHeader}>
-                  <Text style={styles.summaryTotalTitle}>{t.collections.sheetTotalRow}</Text>
-                  <Text style={styles.summaryLoanCount}>
-                    {tFormat(t.collections.summaryLoansCount, {
-                      count: weeklySummary.totalLoans,
-                    })}
-                  </Text>
-                </View>
-
-                {renderSummaryMetrics(
-                  weeklySummary.totalRequested,
-                  weeklySummary.totalUpfrontCut,
-                  weeklySummary.totalDisbursed,
-                  weeklySummary.totalRemaining
-                )}
-              </View>
+              <WeeklySummaryCards
+                summary={weeklySummary}
+                showCut={showSummaryCut}
+                todayDow={todayDow}
+                selectedDay={selectedDay}
+              />
             </ScrollView>
           </View>
         </View>
@@ -861,31 +718,6 @@ const styles = StyleSheet.create({
   },
   filterChipTextActive: {
     color: COLORS.accent,
-  },
-  headerSheetBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: COLORS.primaryLight,
-    borderWidth: 1,
-    borderColor: COLORS.primary,
-    paddingVertical: 6,
-    paddingHorizontal: 10,
-    borderRadius: 8,
-    marginRight: 14,
-  },
-  sheetBtnDisabled: {
-    backgroundColor: COLORS.surfaceMuted,
-    borderColor: COLORS.border,
-    opacity: 0.55,
-  },
-  sheetBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.primary,
-  },
-  sheetBtnTextDisabled: {
-    color: COLORS.textMuted,
   },
   listContent: {
     padding: 14,
@@ -1070,81 +902,5 @@ const styles = StyleSheet.create({
   },
   showCutTextActive: {
     color: COLORS.white,
-  },
-  summaryDayCard: {
-    backgroundColor: COLORS.bg,
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 8,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  summaryDayCardHighlight: {
-    backgroundColor: COLORS.primaryLight,
-    borderColor: COLORS.primary,
-  },
-  summaryDayHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 8,
-  },
-  summaryDayTitleWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  summaryDayName: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: COLORS.textPrimary,
-  },
-  summaryTodayBadge: {
-    backgroundColor: COLORS.primary,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 8,
-  },
-  summaryTodayText: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: COLORS.white,
-  },
-  summaryLoanCount: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: COLORS.textSecondary,
-  },
-  summaryMetricsRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  summaryMetricCol: {
-    flex: 1,
-  },
-  summaryMetricLbl: {
-    fontSize: 11,
-    color: COLORS.textMuted,
-    fontWeight: '600',
-  },
-  summaryMetricVal: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: COLORS.textPrimary,
-    marginTop: 2,
-  },
-  summaryTotalCard: {
-    backgroundColor: COLORS.surfaceMuted,
-    borderRadius: 12,
-    padding: 12,
-    marginTop: 4,
-    marginBottom: 8,
-    borderWidth: 1.5,
-    borderColor: COLORS.primary,
-  },
-  summaryTotalTitle: {
-    fontSize: 14.5,
-    fontWeight: '800',
-    color: COLORS.primary,
   },
 });

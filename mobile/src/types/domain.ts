@@ -35,7 +35,6 @@ export interface AppSettings {
   backupServerUrl: string;
   backupEmail: string;
   syncSecret: string;
-  deviceId: string;
   lastBackupAt: string | null;
   lastLocalChangeAt: string | null;
 }
@@ -118,6 +117,8 @@ export interface MonthlyLoanProgress {
   interestPaidTotal: number;
   principalReturnedTotal: number;
   monthsElapsed: number;
+  totalInterestDue: number;
+  pendingInterestTotal: number;
   nextDueDate: string; // YYYY-MM-DD
   thisMonthInterestPaid: number;
   thisMonthInterestRemaining: number;
@@ -154,8 +155,6 @@ export interface DashboardMetrics {
 
 export interface BackupPayload {
   email?: string;
-  legacyDeviceId?: string;
-  deviceId?: string;
   appVersion: string;
   schemaVersion: number;
   clientTimestamp: string;

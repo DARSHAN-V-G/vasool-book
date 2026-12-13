@@ -4,8 +4,10 @@ import { en } from '../../i18n/en';
 import { ta } from '../../i18n/ta';
 import {
   buildAnalyticsTrend,
+  computeCurrentWeekSummary,
   computeDailyAnalytics,
   computePeriodAnalytics,
+  getDayActivity,
   getPeriodWindow,
 } from '../analyticsMath';
 import {
@@ -32,8 +34,9 @@ import {
   getFirstDueDate,
   getFirstMonthlyDueDate,
   parseDayDefaultsJson,
+  splitWeeklyCollectionsByTerm,
 } from '../loanMath';
-import { buildCollectionSheetSections } from '../sheetMath';
+import { buildBackupReportHtml } from '../pdfReportBuilder';
 
 function makeWeeklyLoan(overrides: Record<string, unknown> = {}) {
   return {
@@ -296,12 +299,36 @@ test('monthly interest loan tracks interest payments, clamped due dates, and pri
 
   const progress = computeMonthlyLoanProgress(monthlyLoan, txs, '2026-12-06');
   assert.equal(progress.monthsElapsed, 2);
+  assert.equal(progress.totalInterestDue, 6000);
+  assert.equal(progress.pendingInterestTotal, 3000);
   assert.equal(progress.principalRemaining, 100000);
   assert.equal(progress.thisMonthStatus, 'PENDING');
   assert.equal(progress.nextDueDate, '2027-01-05');
+
+  // 45-month scenario: ₹10,000 loan, ₹500/mo, ₹17,500 paid -> ₹22,500 due, ₹5,000 pending
+  const longLoan = makeWeeklyLoan({
+    id: 'l_long_month',
+    loanType: 'MONTHLY_INTEREST' as const,
+    requestedAmount: 10000,
+    disbursedAmount: 10000,
+    netCashHanded: 10000,
+    totalPayable: 10000,
+    interestRatePercent: 5,
+    monthlyInterestAmount: 500,
+    monthlyDueDay: 5,
+    principalRemaining: 10000,
+    interestPaidTotal: 17500,
+    principalReturnedTotal: 0,
+    startDate: '2023-03-05',
+  });
+  // From Apr 2023 (1) through Dec 2026 (45) = 45 elapsed monthly cycles
+  const longProgress = computeMonthlyLoanProgress(longLoan, [], '2026-12-12');
+  assert.equal(longProgress.monthsElapsed, 45);
+  assert.equal(longProgress.totalInterestDue, 22500);
+  assert.equal(longProgress.pendingInterestTotal, 5000);
 });
 
-test('analytics calculates Monthly, Quarterly, and Yearly Given, Returned, and Profit accurately', () => {
+test('analytics calculates Weekly, Monthly, and Yearly Given, Returned, and Profit accurately', () => {
   const weeklyLoan = makeWeeklyLoan({
     id: 'w1',
     startDate: '2026-10-01', // Q4 / Oct 2026
@@ -368,21 +395,33 @@ test('analytics calculates Monthly, Quarterly, and Yearly Given, Returned, and P
   const octWin = getPeriodWindow('MONTH', '2026-10-15', 0, 'en');
   assert.equal(octWin.label, '10/26');
   const oct = computePeriodAnalytics([weeklyLoan, monthlyLoan], txs, octWin);
-  assert.equal(oct.totalGiven, 109500);
+  assert.equal(oct.totalGiven, 110000);
+  assert.equal(oct.issuedProfit, 2500);
+  assert.equal(oct.totalReceivable, 112500);
+  assert.equal(oct.totalUpfrontCut, 500);
   assert.equal(oct.totalReturned, 1250);
   assert.equal(oct.weeklyProfit, 300);
   assert.equal(oct.totalProfit, 300);
 
-  // Q4 2026
-  const q4Win = getPeriodWindow('QUARTER', '2026-12-01', 0, 'en');
-  assert.equal(q4Win.key, '2026-Q4');
-  assert.equal(q4Win.label, 'Q4 26 (10–12)');
-  const q4 = computePeriodAnalytics([weeklyLoan, monthlyLoan], txs, q4Win);
-  assert.equal(q4.totalGiven, 109500);
-  assert.equal(q4.totalReturned, 44250); // 1250 + 3000 + 40000
-  assert.equal(q4.weeklyProfit, 300);
-  assert.equal(q4.monthlyProfit, 3000);
-  assert.equal(q4.totalProfit, 3300);
+  // Weekly window containing Thu 2026-10-15 (Sun 11/10/26 – Sat 17/10/26)
+  const wkWin = getPeriodWindow('WEEK', '2026-10-15', 0, 'en');
+  assert.equal(wkWin.startIso, '2026-10-11');
+  assert.equal(wkWin.endIso, '2026-10-17');
+  assert.equal(wkWin.label, '11/10/26 – 17/10/26');
+  const wk = computePeriodAnalytics([weeklyLoan, monthlyLoan], txs, wkWin);
+  assert.equal(wk.totalGiven, 0);
+  assert.equal(wk.totalReturned, 1250);
+  assert.equal(wk.weeklyProfit, 300);
+  assert.equal(wk.totalProfit, 300);
+
+  // Full Year 2026
+  const yrWin = getPeriodWindow('YEAR', '2026-12-01', 0, 'en');
+  const yr = computePeriodAnalytics([weeklyLoan, monthlyLoan], txs, yrWin);
+  assert.equal(yr.totalGiven, 110000);
+  assert.equal(yr.totalReturned, 44250); // 1250 + 3000 + 40000
+  assert.equal(yr.weeklyProfit, 300);
+  assert.equal(yr.monthlyProfit, 3000);
+  assert.equal(yr.totalProfit, 3300);
 
   // Daily label
   const dailyWin = getPeriodWindow('DAILY', '2026-12-05', 0, 'ta');
@@ -412,117 +451,7 @@ test('getMostRecentWeekdayIso snaps to assigned weekday on or before reference d
   assert.equal(getMostRecentWeekdayIso(6, '2026-12-04'), '2026-11-28');
 });
 
-test('buildCollectionSheetSections groups by startDate, defaults to 10 weeks, extends extended rows, and sums totals', () => {
-  const b1 = {
-    id: 'b1',
-    name: 'Arjun',
-    secondName: 'Meena',
-    phone: '',
-    area: '',
-    collectionDay: 2 as const,
-    notes: '',
-    createdAt: '',
-    updatedAt: '',
-  };
-  const b2 = {
-    id: 'b2',
-    name: 'Ravi',
-    secondName: 'Lakshmi',
-    phone: '',
-    area: '',
-    collectionDay: 2 as const,
-    notes: '',
-    createdAt: '',
-    updatedAt: '',
-  };
-
-  // Given 2026-09-01 (Tue), Week 1 = 2026-09-08. Payment on Week 11 = 2026-11-17.
-  const l1 = makeWeeklyLoan({
-    id: 'l1',
-    borrowerId: 'b1',
-    startDate: '2026-09-01',
-    collectionDay: 2 as const,
-    totalPayable: 18750,
-    targetWeeks: 10,
-  });
-  const l2 = makeWeeklyLoan({
-    id: 'l2',
-    borrowerId: 'b2',
-    startDate: '2026-09-01',
-    collectionDay: 2 as const,
-    totalPayable: 30000,
-    targetWeeks: 10,
-  });
-
-  const txs1 = [
-    {
-      id: 'tx1',
-      loanId: 'l1',
-      borrowerId: 'b1',
-      type: 'PAYMENT' as const,
-      amount: 1850,
-      txDate: '2026-09-08',
-      txTime: '09:00',
-      weekNumber: 1,
-      note: '',
-      relatedLoanId: null,
-      createdAt: '',
-    },
-    {
-      id: 'tx2',
-      loanId: 'l1',
-      borrowerId: 'b1',
-      type: 'PAYMENT' as const,
-      amount: 1750,
-      txDate: '2026-11-17', // Week 11!
-      txTime: '09:00',
-      weekNumber: 11,
-      note: '',
-      relatedLoanId: null,
-      createdAt: '',
-    },
-  ];
-  const txs2 = [
-    {
-      id: 'tx3',
-      loanId: 'l2',
-      borrowerId: 'b2',
-      type: 'PAYMENT' as const,
-      amount: 2500,
-      txDate: '2026-09-08',
-      txTime: '09:30',
-      weekNumber: 1,
-      note: '',
-      relatedLoanId: null,
-      createdAt: '',
-    },
-  ];
-
-  // Reference date 2026-09-15 -> l2 only elapsed 2 weeks (span 10), while l1 has tx at Week 11!
-  const p1 = computeLoanProgress(l1, txs1, '2026-09-15');
-  const p2 = computeLoanProgress(l2, txs2, '2026-09-15');
-
-  const sections = buildCollectionSheetSections(
-    [
-      { loan: l2, borrower: b2, txs: txs2, progress: p2 },
-      { loan: l1, borrower: b1, txs: txs1, progress: p1 },
-    ],
-    2
-  );
-
-  assert.equal(sections.length, 1);
-  const sec = sections[0];
-  assert.equal(sec.weekDates.length, 11); // Extended from 10 to 11
-  assert.equal(sec.weekDates[0], '2026-09-08');
-  assert.equal(sec.weekDates[10], '2026-11-17');
-  assert.equal(sec.totalAmountToBePaid, 48750);
-  assert.equal(sec.weeklyTotals[0], 4350); // 1850 + 2500
-  assert.equal(sec.weeklyTotals[10], 1750);
-  assert.equal(sec.rows[0].cells[10].inRowSpan, true); // Arjun extended to Week 11
-  assert.equal(sec.rows[1].cells[10].inRowSpan, false); // Ravi not extended to Week 11
-});
-
-test('computeDailyAnalytics calculates given, collected, paid, pending, and skipped borrowers for a date', () => {
+test('computeDailyAnalytics calculates given, collected, paid, and unpaid borrowers for a date', () => {
   // Target date: Tuesday 2026-12-01
   const duePaidLoan = makeWeeklyLoan({
     id: 'ld1',
@@ -530,7 +459,7 @@ test('computeDailyAnalytics calculates given, collected, paid, pending, and skip
     startDate: '2026-11-24',
     collectionDay: 2 as const,
   });
-  const dueSkippedLoan = makeWeeklyLoan({
+  const dueLegacyMissedLoan = makeWeeklyLoan({
     id: 'ld2',
     borrowerId: 'bd2',
     startDate: '2026-11-10',
@@ -581,17 +510,20 @@ test('computeDailyAnalytics calculates given, collected, paid, pending, and skip
   ];
 
   const daily = computeDailyAnalytics(
-    [duePaidLoan, dueSkippedLoan, duePendingLoan, issuedTodayLoan],
+    [duePaidLoan, dueLegacyMissedLoan, duePendingLoan, issuedTodayLoan],
     txs,
     '2026-12-01'
   );
 
   assert.equal(daily.loansIssuedCount, 1);
-  assert.equal(daily.totalGiven, 9500);
+  assert.equal(daily.totalGiven, 10000);
+  assert.equal(daily.issuedProfit, 2500);
+  assert.equal(daily.totalReceivable, 12500);
+  assert.equal(daily.totalUpfrontCut, 500);
   assert.equal(daily.totalCollected, 1250);
   assert.equal(daily.paidBorrowerCount, 1);
-  assert.equal(daily.skippedBorrowerCount, 1);
-  assert.equal(daily.pendingBorrowerCount, 1);
+  // Scheduled borrowers without a payment (including any legacy MISSED row) count as payment not made
+  assert.equal(daily.pendingBorrowerCount, 2);
 });
 
 test('parsePhoneNumbers and serializePhoneNumbers handle single, multiple, empty, and JSON formats', () => {
@@ -694,6 +626,9 @@ test('computeWeeklySummaryByDay sums active weekly loans for all 7 days and excl
   const monday = summary.rows.find((r) => r.day === 1)!;
   assert.equal(monday.loanCount, 2);
   assert.equal(monday.requestedTotal, 30000);
+  assert.equal(monday.interestTotal, 7500);
+  assert.equal(monday.receivableTotal, 37500);
+  assert.equal(monday.paidTotal, 2500);
   assert.equal(monday.upfrontCutTotal, 1500);
   assert.equal(monday.disbursedTotal, 28500);
   assert.equal(monday.remainingTotal, 35000);
@@ -702,6 +637,327 @@ test('computeWeeklySummaryByDay sums active weekly loans for all 7 days and excl
   assert.equal(friday.loanCount, 0);
   assert.equal(summary.totalLoans, 2);
   assert.equal(summary.totalRequested, 30000);
+  assert.equal(summary.totalInterest, 7500);
+  assert.equal(summary.totalReceivable, 37500);
+  assert.equal(summary.totalPaid, 2500);
   assert.equal(summary.totalDisbursed, 28500);
   assert.equal(summary.totalRemaining, 35000);
+});
+
+test('splitWeeklyCollectionsByTerm splits payments and renewals into in-term vs post-term adapting to targetWeeks', () => {
+  // Start Tue 2026-09-01 -> Week 1 = 2026-09-08, Week 10 = 2026-11-10, Week 11 = 2026-11-17
+  const loan10 = makeWeeklyLoan({
+    id: 'l_split10',
+    startDate: '2026-09-01',
+    collectionDay: 2 as const,
+    targetWeeks: 10,
+  });
+  const txs10 = [
+    {
+      id: 't1',
+      loanId: 'l_split10',
+      borrowerId: 'b1',
+      type: 'PAYMENT' as const,
+      amount: 1250,
+      txDate: '2026-11-10',
+      txTime: '09:00',
+      weekNumber: 10,
+      note: '',
+      relatedLoanId: null,
+      createdAt: '',
+    },
+    {
+      id: 't2',
+      loanId: 'l_split10',
+      borrowerId: 'b1',
+      type: 'PAYMENT' as const,
+      amount: 1000,
+      txDate: '2026-11-17',
+      txTime: '09:00',
+      weekNumber: 11,
+      note: '',
+      relatedLoanId: null,
+      createdAt: '',
+    },
+    {
+      id: 't3_renew_late',
+      loanId: 'l_split10',
+      borrowerId: 'b1',
+      type: 'SETTLED_BY_RENEWAL' as const,
+      amount: 2500,
+      txDate: '2026-11-24', // Week 12 (> 10), weekNumber null
+      txTime: '10:00',
+      weekNumber: null,
+      note: '',
+      relatedLoanId: 'l_new',
+      createdAt: '',
+    },
+  ];
+
+  const split10 = splitWeeklyCollectionsByTerm(loan10 as never, txs10 as never);
+  assert.equal(split10.inTermTransactions.length, 1);
+  assert.equal(split10.inTermTotal, 1250);
+  assert.equal(split10.postTermTransactions.length, 2);
+  assert.equal(split10.postTermTotal, 3500);
+
+  // Custom 12-week loan treats week 12 renewal as in-term
+  const loan12 = { ...loan10, targetWeeks: 12 };
+  const split12 = splitWeeklyCollectionsByTerm(loan12 as never, txs10 as never);
+  assert.equal(split12.inTermTransactions.length, 3);
+  assert.equal(split12.inTermTotal, 4750);
+  assert.equal(split12.postTermTransactions.length, 0);
+  assert.equal(split12.postTermTotal, 0);
+});
+
+test('computeCurrentWeekSummary computes current week Adappu, Profit, Receivable, Upfront Cut, and Vasool strictly within Sun-Sat', () => {
+  // Anchor: Saturday 2026-12-12 -> Current week: Sun 2026-12-06 .. Sat 2026-12-12
+  const thisWeekLoan = makeWeeklyLoan({
+    id: 'lw_curr',
+    startDate: '2026-12-11',
+    requestedAmount: 10000,
+    upfrontDeduction: 500,
+    disbursedAmount: 9500,
+    totalPayable: 12500,
+  });
+  const lastWeekLoan = makeWeeklyLoan({
+    id: 'lw_prev',
+    startDate: '2026-12-04',
+    requestedAmount: 20000,
+    upfrontDeduction: 1000,
+    disbursedAmount: 19000,
+    totalPayable: 25000,
+  });
+
+  const txs = [
+    {
+      id: 'tc1',
+      loanId: 'lw_prev',
+      borrowerId: 'b1',
+      type: 'PAYMENT' as const,
+      amount: 2500,
+      txDate: '2026-12-11', // In current week
+      txTime: '09:00',
+      weekNumber: 1,
+      note: '',
+      relatedLoanId: null,
+      createdAt: '',
+    },
+    {
+      id: 'tc2',
+      loanId: 'lw_prev',
+      borrowerId: 'b1',
+      type: 'PAYMENT' as const,
+      amount: 9999,
+      txDate: '2026-12-04', // Previous week (excluded)
+      txTime: '09:00',
+      weekNumber: 1,
+      note: '',
+      relatedLoanId: null,
+      createdAt: '',
+    },
+  ];
+
+  const summary = computeCurrentWeekSummary(
+    [thisWeekLoan, lastWeekLoan] as never,
+    txs as never,
+    '2026-12-12',
+    'en'
+  );
+  assert.equal(summary.window.label, '06/12/26 – 12/12/26');
+  assert.equal(summary.weeklyPrincipal, 10000);
+  assert.equal(summary.weeklyProfit, 2500);
+  assert.equal(summary.totalReceivable, 12500);
+  assert.equal(summary.weeklyUpfrontCut, 500);
+  assert.equal(summary.weeklyCollection, 2500);
+
+  const dayAct = getDayActivity(
+    [thisWeekLoan, lastWeekLoan] as never,
+    txs as never,
+    '2026-12-11'
+  );
+  assert.equal(dayAct.givenLoans.length, 1);
+  assert.equal(dayAct.givenLoans[0].id, 'lw_curr');
+  assert.equal(dayAct.collectedTransactions.length, 1);
+  assert.equal(dayAct.collectedTransactions[0].id, 'tc1');
+});
+
+test('buildBackupReportHtml renders active Day->GivenDate 2-row sheets, wraps >10 payments, excludes Section 4, and follows app language', () => {
+  const baseSettings = {
+    language: 'ta' as const,
+    currencySymbol: '₹',
+    mainCollectionDay: 0 as const,
+    defaultUpfrontCutPercent: 5,
+    defaultWeeklyRatePercent: 12.5,
+    defaultTargetWeeks: 10,
+    dayDefaults: {},
+    pinEnabled: false,
+    pinHash: null,
+    biometricEnabled: false,
+    backupServerUrl: 'https://vasool-book.onrender.com',
+    backupEmail: 'owner@example.com',
+    syncSecret: '',
+    lastBackupAt: null,
+    lastLocalChangeAt: null,
+  };
+
+  const borrowers = [
+    {
+      id: 'b1',
+      name: 'ரவி <Shop>',
+      secondName: 'லட்சுமி',
+      phone: '9876543210, 9876501234',
+      area: '',
+      collectionDay: 0 as const,
+      notes: 'Corner & Main',
+      createdAt: '',
+      updatedAt: '',
+    },
+    {
+      id: 'b2',
+      name: 'சுரேஷ்',
+      secondName: '',
+      phone: '9789011223',
+      area: '',
+      collectionDay: 5 as const,
+      notes: 'Monthly',
+      createdAt: '',
+      updatedAt: '',
+    },
+  ];
+
+  // 12 payments on active weekly loan -> triggers wrap-cont row (slots 11-12) and post-cell highlight
+  const weeklyLoan = makeWeeklyLoan({
+    id: 'l_sun',
+    borrowerId: 'b1',
+    collectionDay: 0 as const,
+    startDate: '2026-09-20',
+    requestedAmount: 10000,
+    upfrontDeduction: 500,
+    disbursedAmount: 9500,
+    netCashHanded: 9500,
+    totalPayable: 12500,
+    totalPaid: 11500,
+    targetWeeks: 10,
+  });
+
+  const closedLoan = makeWeeklyLoan({
+    id: 'l_closed',
+    borrowerId: 'b1',
+    status: 'COMPLETED',
+    collectionDay: 1 as const,
+    startDate: '2026-08-02',
+    requestedAmount: 5000,
+    totalPayable: 6250,
+    totalPaid: 6250,
+  });
+
+  const monthlyLoan = makeWeeklyLoan({
+    id: 'l_mon_int',
+    borrowerId: 'b2',
+    loanType: 'MONTHLY_INTEREST' as const,
+    startDate: '2023-03-05',
+    requestedAmount: 10000,
+    principalRemaining: 10000,
+    interestRatePercent: 5,
+    monthlyInterestAmount: 500,
+    monthlyDueDay: 5,
+    interestPaidTotal: 17500,
+    totalPayable: 10000,
+    totalPaid: 17500,
+  });
+
+  const paymentDates = [
+    '2026-09-27',
+    '2026-10-04',
+    '2026-10-11',
+    '2026-10-18',
+    '2026-10-25',
+    '2026-11-01',
+    '2026-11-08',
+    '2026-11-15',
+    '2026-11-22',
+    '2026-11-29',
+    '2026-12-06',
+    '2026-12-13',
+  ];
+
+  const txs = paymentDates.map((dt, idx) => ({
+    id: `tx_${idx}`,
+    loanId: 'l_sun',
+    borrowerId: 'b1',
+    type: 'PAYMENT' as const,
+    amount: idx < 10 ? 1000 : 750,
+    txDate: dt,
+    txTime: '09:00',
+    weekNumber: idx + 1,
+    note: '',
+    relatedLoanId: null,
+    createdAt: '',
+  }));
+
+  const tamilHtml = buildBackupReportHtml({
+    settings: baseSettings,
+    borrowers: borrowers as never,
+    loans: [weeklyLoan, closedLoan, monthlyLoan] as never,
+    transactions: txs as never,
+    anchorIso: '2026-12-13',
+    generatedAtText: '13/12/26 · 03:00 PM',
+  });
+
+  assert.ok(tamilHtml.includes('<html lang="ta">'));
+  assert.ok(tamilHtml.includes('VGS வசூல் புக்'));
+  assert.ok(tamilHtml.includes('பிரிவு 1 · மொத்த சுருக்கம்'));
+  assert.ok(tamilHtml.includes('பிரிவு 2 · வாடிக்கையாளர்கள் பட்டியல்'));
+  assert.ok(tamilHtml.includes('பிரிவு 3 · நடப்பு வாரக் கடன் அட்டவணை'));
+  assert.ok(tamilHtml.includes('கொடுத்த தேதி : 20/09/26'));
+  assert.ok(tamilHtml.includes('தொடர்ச்சி 11–12'));
+  assert.ok(tamilHtml.includes('post-cell'));
+  assert.ok(tamilHtml.includes('ரவி &lt;Shop&gt;'));
+  assert.ok(tamilHtml.includes('45 மாதம்'));
+  // Active-only weekly sheets should NOT include Monday (l_closed)
+  assert.ok(!tamilHtml.includes('கொடுத்த தேதி : 02/08/26'));
+  // Section 4 must NOT be present
+  assert.ok(!tamilHtml.includes('பிரிவு 4'));
+  assert.ok(!tamilHtml.includes('Section 4'));
+  assert.ok(!tamilHtml.includes('Device ID'));
+
+  const englishHtml = buildBackupReportHtml({
+    settings: { ...baseSettings, language: 'en' },
+    borrowers: borrowers as never,
+    loans: [weeklyLoan, closedLoan, monthlyLoan] as never,
+    transactions: txs as never,
+    anchorIso: '2026-12-13',
+    generatedAtText: '13/12/26 · 03:00 PM',
+  });
+
+  assert.ok(englishHtml.includes('<html lang="en">'));
+  assert.ok(englishHtml.includes('VGS Vasool Book'));
+  assert.ok(englishHtml.includes('Section 1 · Executive Summary'));
+  assert.ok(englishHtml.includes('Section 2 · Borrower Master Directory'));
+  assert.ok(englishHtml.includes('Section 3 · Active Weekly Loan Sheets'));
+  assert.ok(englishHtml.includes('Given : 20/09/26'));
+  assert.ok(englishHtml.includes('cont. 11–12'));
+  assert.ok(englishHtml.includes('45 mos'));
+  assert.ok(!englishHtml.includes('பிரிவு 1'));
+  assert.ok(!englishHtml.includes('Section 4'));
+
+  // Option A: Month-wise filter (Nov 2026) keeps Sep loan that received Nov payments,
+  // and shows ONLY Nov dates (01/11..29/11) in its 2-row payment slots.
+  const novWindow = getPeriodWindow('MONTH', '2026-12-13', -1, 'en');
+  const novHtml = buildBackupReportHtml({
+    settings: { ...baseSettings, language: 'en' },
+    borrowers: borrowers as never,
+    loans: [weeklyLoan, closedLoan, monthlyLoan] as never,
+    transactions: txs as never,
+    period: { granularity: 'MONTH', window: novWindow },
+    anchorIso: '2026-12-13',
+    generatedAtText: '13/12/26 · 03:00 PM',
+  });
+
+  assert.ok(novHtml.includes('11/26 (01/11/26 – 30/11/26)'));
+  assert.ok(novHtml.includes('Given : 20/09/26'));
+  assert.ok(novHtml.includes('>01/11<'));
+  assert.ok(novHtml.includes('>29/11<'));
+  assert.ok(!novHtml.includes('>27/09<'));
+  assert.ok(!novHtml.includes('>06/12<'));
 });

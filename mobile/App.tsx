@@ -9,7 +9,6 @@ import { ActivityIndicator, StyleSheet, TouchableOpacity } from 'react-native';
 import {
   SafeAreaProvider,
   SafeAreaView,
-  useSafeAreaInsets,
 } from 'react-native-safe-area-context';
 import { PinLockScreen } from './src/components/PinLockScreen';
 import { AppText as Text } from './src/components/ScaledText';
@@ -17,7 +16,6 @@ import { AppProvider, useApp } from './src/context/AppContext';
 import { AnalyticsScreen } from './src/screens/AnalyticsScreen';
 import { BorrowerDetailScreen } from './src/screens/BorrowerDetailScreen';
 import { BorrowersScreen } from './src/screens/BorrowersScreen';
-import { CollectionSheetScreen } from './src/screens/CollectionSheetScreen';
 import { CollectionsScreen } from './src/screens/CollectionsScreen';
 import { DashboardScreen } from './src/screens/DashboardScreen';
 import { GoogleAuthScreen } from './src/screens/GoogleAuthScreen';
@@ -30,10 +28,10 @@ const Stack = createNativeStackNavigator();
 
 function MainTabs() {
   const { t } = useApp();
-  const insets = useSafeAreaInsets();
 
   return (
     <Tab.Navigator
+      safeAreaInsets={{ bottom: 0 }}
       screenOptions={({ route }) => ({
         headerStyle: { backgroundColor: COLORS.surface },
         headerTitleStyle: { color: COLORS.textPrimary, fontWeight: '700' },
@@ -58,8 +56,8 @@ function MainTabs() {
           backgroundColor: COLORS.surface,
           borderTopColor: COLORS.border,
           paddingTop: 6,
-          paddingBottom: Math.max(8, insets.bottom),
-          minHeight: 58 + Math.max(8, insets.bottom),
+          paddingBottom: 6,
+          height: 58,
         },
         tabBarIcon: ({ color, size }) => {
           let iconName: keyof typeof Ionicons.glyphMap = 'home-outline';
@@ -122,46 +120,46 @@ function AppShell() {
   }
 
   return (
-    <NavigationContainer>
-      <Stack.Navigator
-        screenOptions={{
-          headerStyle: { backgroundColor: COLORS.surface },
-          headerTintColor: COLORS.primary,
-          headerTitleStyle: { color: COLORS.textPrimary, fontWeight: '700' },
-          headerTitle: ({ children }) => (
-            <Text
-              style={{ color: COLORS.textPrimary, fontWeight: '700', fontSize: 17 }}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.82}
-            >
-              {children}
-            </Text>
-          ),
-        }}
-      >
-        <Stack.Screen
-          name="Tabs"
-          component={MainTabs}
-          options={{ headerShown: false }}
-        />
-        <Stack.Screen
-          name="BorrowerDetail"
-          component={BorrowerDetailScreen}
-          options={{ title: t.borrowerDetail.title }}
-        />
-        <Stack.Screen
-          name="LoanDetail"
-          component={LoanDetailScreen}
-          options={{ title: t.loanDetail.title }}
-        />
-        <Stack.Screen
-          name="CollectionSheet"
-          component={CollectionSheetScreen}
-          options={{ title: t.collections.sheetViewBtn }}
-        />
-      </Stack.Navigator>
-    </NavigationContainer>
+    <SafeAreaView
+      edges={['bottom', 'left', 'right']}
+      style={{ flex: 1, backgroundColor: COLORS.surface }}
+    >
+      <NavigationContainer>
+        <Stack.Navigator
+          screenOptions={{
+            headerStyle: { backgroundColor: COLORS.surface },
+            headerTintColor: COLORS.primary,
+            headerTitleStyle: { color: COLORS.textPrimary, fontWeight: '700' },
+            headerTitle: ({ children }) => (
+              <Text
+                style={{ color: COLORS.textPrimary, fontWeight: '700', fontSize: 17 }}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.82}
+              >
+                {children}
+              </Text>
+            ),
+          }}
+        >
+          <Stack.Screen
+            name="Tabs"
+            component={MainTabs}
+            options={{ headerShown: false }}
+          />
+          <Stack.Screen
+            name="BorrowerDetail"
+            component={BorrowerDetailScreen}
+            options={{ title: t.borrowerDetail.title }}
+          />
+          <Stack.Screen
+            name="LoanDetail"
+            component={LoanDetailScreen}
+            options={{ title: t.loanDetail.title }}
+          />
+        </Stack.Navigator>
+      </NavigationContainer>
+    </SafeAreaView>
   );
 }
 
@@ -182,7 +180,7 @@ class AppErrorBoundary extends React.Component<
     if (this.state.error) {
       return (
         <SafeAreaView style={styles.errorScreen}>
-          <Text style={styles.errorTitle}>Unable to start Vasool Book</Text>
+          <Text style={styles.errorTitle}>Unable to start VGS Vasool Book</Text>
           <Text style={styles.errorBody}>{this.state.error.message}</Text>
           <TouchableOpacity
             style={styles.retryBtn}

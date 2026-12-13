@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
   pin_enabled INTEGER NOT NULL DEFAULT 0,
   pin_hash TEXT,
   biometric_enabled INTEGER NOT NULL DEFAULT 0,
-  backup_server_url TEXT NOT NULL DEFAULT 'http://192.168.1.10:4000',
+  backup_server_url TEXT NOT NULL DEFAULT 'https://vasool-book.onrender.com',
   backup_email TEXT NOT NULL DEFAULT '',
   sync_secret TEXT NOT NULL DEFAULT '',
   device_id TEXT NOT NULL DEFAULT 'default-financier',

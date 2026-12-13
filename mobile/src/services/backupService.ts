@@ -60,7 +60,6 @@ export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export interface CloudSnapshotSummary {
   _id: string;
   email?: string;
-  deviceId?: string;
   clientTimestamp: string;
   createdAt: string;
   note?: string;
@@ -178,13 +177,10 @@ export async function uploadBackupToMongo(
   borrowerCount: number;
   loanCount: number;
   savedAt: string;
-  claimedLegacyCount: number;
 }> {
   const { base, email, token } = await requireAuthenticatedSyncConfig(settings);
   const payload = await exportFullBackupPayload(note);
   payload.email = email;
-  payload.legacyDeviceId = settings.deviceId;
-  payload.deviceId = settings.deviceId;
 
   const res = await fetchWithTimeout(
     `${base}/api/backup`,
@@ -209,35 +205,6 @@ export async function uploadBackupToMongo(
     borrowerCount: payload.data.borrowers.length,
     loanCount: payload.data.loans.length,
     savedAt,
-    claimedLegacyCount: Number(json.claimedLegacyCount ?? 0),
-  };
-}
-
-export async function claimLegacyDeviceBackups(
-  settings: AppSettings,
-  legacyDeviceId: string
-): Promise<{ matchedCount: number; modifiedCount: number }> {
-  const { base, token } = await requireAuthenticatedSyncConfig(settings);
-  const cleanDeviceId = legacyDeviceId.trim();
-  if (!cleanDeviceId) {
-    throw new Error('Legacy Device ID is required.');
-  }
-
-  const res = await fetchWithTimeout(`${base}/api/backup/claim-legacy`, {
-    method: 'POST',
-    headers: buildHeaders(token),
-    body: JSON.stringify({ deviceId: cleanDeviceId }),
-  });
-
-  await handleAuthFailureStatus(res);
-  const json = await res.json();
-  if (!res.ok) {
-    throw new Error(json.error || `Legacy link failed (${res.status})`);
-  }
-
-  return {
-    matchedCount: Number(json.matchedCount ?? 0),
-    modifiedCount: Number(json.modifiedCount ?? 0),
   };
 }
 
@@ -246,9 +213,6 @@ export async function listCloudBackups(
 ): Promise<CloudSnapshotSummary[]> {
   const { base, token } = await requireAuthenticatedSyncConfig(settings);
   const params = new URLSearchParams({ limit: '20' });
-  if (settings.deviceId && settings.deviceId.trim()) {
-    params.set('deviceId', settings.deviceId.trim());
-  }
 
   const res = await fetchWithTimeout(
     `${base}/api/backup/history?${params.toString()}`,
@@ -279,22 +243,9 @@ export async function restoreLatestFromMongo(
   clientTimestamp: string;
 }> {
   const { base, token } = await requireAuthenticatedSyncConfig(settings);
-  let endpoint: string;
-  if (snapshotId) {
-    const params = new URLSearchParams();
-    if (settings.deviceId && settings.deviceId.trim()) {
-      params.set('deviceId', settings.deviceId.trim());
-    }
-    const qs = params.toString();
-    endpoint = `${base}/api/backup/${encodeURIComponent(snapshotId)}${qs ? `?${qs}` : ''}`;
-  } else {
-    const params = new URLSearchParams();
-    if (settings.deviceId && settings.deviceId.trim()) {
-      params.set('deviceId', settings.deviceId.trim());
-    }
-    const qs = params.toString();
-    endpoint = `${base}/api/backup/latest${qs ? `?${qs}` : ''}`;
-  }
+  const endpoint = snapshotId
+    ? `${base}/api/backup/${encodeURIComponent(snapshotId)}`
+    : `${base}/api/backup/latest`;
 
   const res = await fetchWithTimeout(endpoint, {
     headers: buildHeaders(token),

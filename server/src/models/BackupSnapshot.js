@@ -4,18 +4,10 @@ const backupSnapshotSchema = new mongoose.Schema(
   {
     email: {
       type: String,
-      required: false,
-      default: '',
+      required: true,
       index: true,
       trim: true,
       lowercase: true,
-    },
-    deviceId: {
-      type: String,
-      required: false,
-      default: '',
-      index: true,
-      trim: true,
     },
     appVersion: {
       type: String,
@@ -53,7 +45,6 @@ const backupSnapshotSchema = new mongoose.Schema(
 );
 
 backupSnapshotSchema.index({ email: 1, createdAt: -1 });
-backupSnapshotSchema.index({ deviceId: 1, createdAt: -1 });
 
 export const BackupSnapshot =
   mongoose.models.BackupSnapshot ||

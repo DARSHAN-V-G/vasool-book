@@ -245,15 +245,12 @@ export function computeLoanProgress(
       .filter((t) => t.type === 'PAYMENT')
       .reduce((sum, t) => sum + t.amount, 0)
   );
-  const hasMissedThisWeek = thisWeekTxs.some((t) => t.type === 'MISSED');
 
   let thisWeekStatus: LoanProgress['thisWeekStatus'] = 'PENDING';
   if (loan.status !== 'ACTIVE' || remainingBalance <= 0) {
     thisWeekStatus = 'COMPLETED';
   } else if (thisWeekPaidAmount > 0) {
     thisWeekStatus = 'PAID';
-  } else if (hasMissedThisWeek) {
-    thisWeekStatus = 'MISSED';
   }
 
   return {
@@ -268,7 +265,7 @@ export function computeLoanProgress(
     isExtendedPastTarget,
     paidCount,
     missedCount,
-    visitedThisWeek: thisWeekPaidAmount > 0 || hasMissedThisWeek,
+    visitedThisWeek: thisWeekPaidAmount > 0,
     thisWeekStatus,
     thisWeekPaidAmount,
   };
@@ -337,8 +334,16 @@ export function computeMonthlyLoanProgress(
   const firstDt = parseIsoDate(firstDue);
 
   let monthsElapsed = 0;
+  let totalInterestDue = 0;
   let cycleStartIso = loan.startDate;
   let nextDueDate = firstDue;
+
+  const principalReturns =
+    loan.recalcInterestOnPrincipal &&
+    loan.interestRatePercent > 0 &&
+    principalReturnedTotal > 0
+      ? transactions.filter((t) => t.type === 'PRINCIPAL_RETURN')
+      : [];
 
   if (todayIso >= firstDue) {
     let idx = 0;
@@ -351,6 +356,22 @@ export function computeMonthlyLoanProgress(
       if (candidate <= todayIso) {
         cycleStartIso = candidate;
         monthsElapsed = idx + 1;
+
+        if (principalReturns.length > 0) {
+          const returnedByDate = principalReturns
+            .filter((t) => t.txDate <= candidate)
+            .reduce((sum, t) => sum + t.amount, 0);
+          const principalAtCycle = Math.max(
+            0,
+            roundMoney(loan.requestedAmount - returnedByDate)
+          );
+          totalInterestDue = roundMoney(
+            totalInterestDue + principalAtCycle * (loan.interestRatePercent / 100)
+          );
+        } else {
+          totalInterestDue = roundMoney(totalInterestDue + monthlyInterestAmount);
+        }
+
         idx += 1;
       } else {
         nextDueDate = candidate;
@@ -358,6 +379,11 @@ export function computeMonthlyLoanProgress(
       }
     }
   }
+
+  const pendingInterestTotal = Math.max(
+    0,
+    roundMoney(totalInterestDue - interestPaidTotal)
+  );
 
   const cycleEndIso = addDaysIso(nextDueDate, -1);
   const cycleTxs = transactions.filter(
@@ -374,7 +400,6 @@ export function computeMonthlyLoanProgress(
       .filter((t) => t.type === 'PRINCIPAL_RETURN')
       .reduce((sum, t) => sum + t.amount, 0)
   );
-  const hasMissedThisMonth = cycleTxs.some((t) => t.type === 'MISSED');
 
   const thisMonthInterestRemaining = Math.max(
     0,
@@ -388,8 +413,6 @@ export function computeMonthlyLoanProgress(
     thisMonthStatus = 'PAID';
   } else if (thisMonthInterestPaid > 0 || thisMonthPrincipalReturned > 0) {
     thisMonthStatus = 'PARTIAL';
-  } else if (hasMissedThisMonth) {
-    thisMonthStatus = 'MISSED';
   }
 
   const paymentCount = transactions.filter(
@@ -403,6 +426,8 @@ export function computeMonthlyLoanProgress(
     interestPaidTotal,
     principalReturnedTotal,
     monthsElapsed,
+    totalInterestDue,
+    pendingInterestTotal,
     nextDueDate,
     thisMonthInterestPaid,
     thisMonthInterestRemaining,
@@ -417,6 +442,9 @@ export interface WeekdayLoanSummaryRow {
   day: WeekdayIndex;
   loanCount: number;
   requestedTotal: number;
+  interestTotal: number;
+  receivableTotal: number;
+  paidTotal: number;
   disbursedTotal: number;
   upfrontCutTotal: number;
   remainingTotal: number;
@@ -426,6 +454,9 @@ export interface WeekdayLoanSummary {
   rows: WeekdayLoanSummaryRow[];
   totalLoans: number;
   totalRequested: number;
+  totalInterest: number;
+  totalReceivable: number;
+  totalPaid: number;
   totalDisbursed: number;
   totalUpfrontCut: number;
   totalRemaining: number;
@@ -442,6 +473,9 @@ export function computeWeeklySummaryByDay(loans: Loan[]): WeekdayLoanSummary {
       day,
       loanCount: 0,
       requestedTotal: 0,
+      interestTotal: 0,
+      receivableTotal: 0,
+      paidTotal: 0,
       disbursedTotal: 0,
       upfrontCutTotal: 0,
       remainingTotal: 0,
@@ -450,6 +484,9 @@ export function computeWeeklySummaryByDay(loans: Loan[]): WeekdayLoanSummary {
 
   let totalLoans = 0;
   let totalRequested = 0;
+  let totalInterest = 0;
+  let totalReceivable = 0;
+  let totalPaid = 0;
   let totalDisbursed = 0;
   let totalUpfrontCut = 0;
   let totalRemaining = 0;
@@ -461,15 +498,22 @@ export function computeWeeklySummaryByDay(loans: Loan[]): WeekdayLoanSummary {
     const row = byDay.get(loan.collectionDay);
     if (!row) continue;
 
+    const interest = Math.max(0, roundMoney(loan.totalPayable - loan.requestedAmount));
     const rem = Math.max(0, roundMoney(loan.totalPayable - loan.totalPaid));
     row.loanCount += 1;
     row.requestedTotal = roundMoney(row.requestedTotal + loan.requestedAmount);
+    row.interestTotal = roundMoney(row.interestTotal + interest);
+    row.receivableTotal = roundMoney(row.receivableTotal + loan.totalPayable);
+    row.paidTotal = roundMoney(row.paidTotal + loan.totalPaid);
     row.disbursedTotal = roundMoney(row.disbursedTotal + loan.disbursedAmount);
     row.upfrontCutTotal = roundMoney(row.upfrontCutTotal + loan.upfrontDeduction);
     row.remainingTotal = roundMoney(row.remainingTotal + rem);
 
     totalLoans += 1;
     totalRequested = roundMoney(totalRequested + loan.requestedAmount);
+    totalInterest = roundMoney(totalInterest + interest);
+    totalReceivable = roundMoney(totalReceivable + loan.totalPayable);
+    totalPaid = roundMoney(totalPaid + loan.totalPaid);
     totalDisbursed = roundMoney(totalDisbursed + loan.disbursedAmount);
     totalUpfrontCut = roundMoney(totalUpfrontCut + loan.upfrontDeduction);
     totalRemaining = roundMoney(totalRemaining + rem);
@@ -479,8 +523,76 @@ export function computeWeeklySummaryByDay(loans: Loan[]): WeekdayLoanSummary {
     rows: WEEKDAY_INDICES.map((day) => byDay.get(day)!),
     totalLoans,
     totalRequested,
+    totalInterest,
+    totalReceivable,
+    totalPaid,
     totalDisbursed,
     totalUpfrontCut,
     totalRemaining,
+  };
+}
+
+export interface WeeklyTermCollectionSplit {
+  inTermTransactions: LoanTransaction[];
+  postTermTransactions: LoanTransaction[];
+  otherTransactions: LoanTransaction[];
+  inTermTotal: number;
+  postTermTotal: number;
+}
+
+/**
+ * Resolve the 1-based collection week number of a weekly loan transaction,
+ * preferring the stored weekNumber and falling back to txDate vs firstDueDate.
+ */
+export function getWeeklyTransactionWeekNumber(
+  loan: Loan,
+  tx: LoanTransaction
+): number {
+  if (tx.weekNumber != null && tx.weekNumber > 0) {
+    return tx.weekNumber;
+  }
+  const firstDue = getFirstDueDate(loan.startDate, loan.collectionDay);
+  if (tx.txDate < firstDue) {
+    return 1;
+  }
+  return Math.floor(diffDaysIso(firstDue, tx.txDate) / 7) + 1;
+}
+
+/**
+ * Split weekly loan collections (PAYMENT and SETTLED_BY_RENEWAL) into
+ * In-Term (<= loan.targetWeeks) and Post-Term (> loan.targetWeeks).
+ */
+export function splitWeeklyCollectionsByTerm(
+  loan: Loan,
+  transactions: LoanTransaction[]
+): WeeklyTermCollectionSplit {
+  const cutoffWeeks = Math.max(1, Math.round(loan.targetWeeks || 10));
+  const inTermTransactions: LoanTransaction[] = [];
+  const postTermTransactions: LoanTransaction[] = [];
+  const otherTransactions: LoanTransaction[] = [];
+  let inTermTotal = 0;
+  let postTermTotal = 0;
+
+  for (const tx of transactions) {
+    if (tx.type !== 'PAYMENT' && tx.type !== 'SETTLED_BY_RENEWAL') {
+      otherTransactions.push(tx);
+      continue;
+    }
+    const weekNum = getWeeklyTransactionWeekNumber(loan, tx);
+    if (weekNum <= cutoffWeeks) {
+      inTermTransactions.push(tx);
+      inTermTotal = roundMoney(inTermTotal + tx.amount);
+    } else {
+      postTermTransactions.push(tx);
+      postTermTotal = roundMoney(postTermTotal + tx.amount);
+    }
+  }
+
+  return {
+    inTermTransactions,
+    postTermTransactions,
+    otherTransactions,
+    inTermTotal,
+    postTermTotal,
   };
 }
