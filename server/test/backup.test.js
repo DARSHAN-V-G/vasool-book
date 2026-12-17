@@ -4,12 +4,23 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { createApp } from '../src/app.js';
 
+function normalizeTestAppType(val) {
+  return typeof val === 'string' && val.trim().toLowerCase() === 'daily'
+    ? 'daily'
+    : 'weekly';
+}
+
 function matchesOwner(snapshot, ownerOrId) {
   const email =
     typeof ownerOrId === 'string'
       ? ownerOrId.trim().toLowerCase()
       : (ownerOrId?.email || '').trim().toLowerCase();
-  return Boolean(email && snapshot.email === email);
+  if (!email || snapshot.email !== email) return false;
+  const targetAppType =
+    typeof ownerOrId === 'object' && ownerOrId !== null
+      ? normalizeTestAppType(ownerOrId.appType)
+      : 'weekly';
+  return normalizeTestAppType(snapshot.appType) === targetAppType;
 }
 
 function createInMemoryRepository() {
@@ -264,4 +275,42 @@ test('Google OAuth login, bearer protection, snapshot isolation, Tamil UTF-8, an
     headers: { authorization: `Bearer ${otherToken}` },
   });
   assert.equal(crossUserRes.status, 403);
+
+  // Daily Vasool Book (appType: 'daily') backups stay strictly isolated from Weekly backups under same Gmail
+  const dailyPostRes = await invokeApp(app, {
+    method: 'POST',
+    url: '/api/backup',
+    headers: { authorization: `Bearer ${ownerToken}` },
+    body: {
+      ...payload,
+      appType: 'daily',
+      note: 'Daily backup',
+    },
+  });
+  assert.equal(dailyPostRes.status, 201);
+  assert.equal(dailyPostRes.json.snapshot.appType, 'daily');
+
+  const weeklyHistAfterDaily = await invokeApp(app, {
+    method: 'GET',
+    url: '/api/backup/history',
+    headers: { authorization: `Bearer ${ownerToken}` },
+  });
+  assert.equal(weeklyHistAfterDaily.json.history.length, 1);
+
+  const dailyHist = await invokeApp(app, {
+    method: 'GET',
+    url: '/api/backup/history?appType=daily',
+    headers: { authorization: `Bearer ${ownerToken}` },
+  });
+  assert.equal(dailyHist.status, 200);
+  assert.equal(dailyHist.json.history.length, 1);
+  assert.equal(dailyHist.json.history[0].appType, 'daily');
+
+  // Cross-app ID access blocked when ?appType=daily queries a weekly snapshot
+  const crossAppRes = await invokeApp(app, {
+    method: 'GET',
+    url: `/api/backup/${postRes.json.snapshot.id}?appType=daily`,
+    headers: { authorization: `Bearer ${ownerToken}` },
+  });
+  assert.equal(crossAppRes.status, 403);
 });

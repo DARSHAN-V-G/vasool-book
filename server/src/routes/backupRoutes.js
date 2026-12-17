@@ -6,6 +6,12 @@ function normalizeEmail(value) {
   return typeof value === 'string' ? value.trim().toLowerCase() : '';
 }
 
+function normalizeAppType(value) {
+  return typeof value === 'string' && value.trim().toLowerCase() === 'daily'
+    ? 'daily'
+    : 'weekly';
+}
+
 function validateBackupPayload(body, authEmail) {
   if (!body || typeof body !== 'object') {
     return 'Request body must be a JSON object.';
@@ -29,13 +35,19 @@ function parseOwnerQuery(query, authEmail) {
   if (!email || !EMAIL_REGEX.test(email)) {
     return { error: 'A valid email query parameter is required.' };
   }
-  return { email };
+  const appType = normalizeAppType(query?.appType);
+  return { email, appType };
 }
 
-function canAccessSnapshot(snapshot, authEmail) {
+function canAccessSnapshot(snapshot, authEmail, requestedAppType = null) {
   if (!snapshot) return false;
-  if (!authEmail) return true;
-  return Boolean(snapshot.email && snapshot.email === authEmail);
+  if (authEmail && (!snapshot.email || snapshot.email !== authEmail)) {
+    return false;
+  }
+  if (requestedAppType && normalizeAppType(snapshot.appType) !== requestedAppType) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -88,10 +100,12 @@ export function createBackupRouter(repository) {
 
       const email = authEmail || normalizeEmail(req.body.email);
       const userName = String(req.auth?.name || req.body.userName || '').trim();
+      const appType = normalizeAppType(req.body.appType);
       const stats = computeStats(req.body.data);
       const snapshot = await repository.createSnapshot({
         email,
         userName,
+        appType,
         appVersion: String(req.body.appVersion || '1.0.0'),
         schemaVersion: Number(req.body.schemaVersion || 1),
         clientTimestamp: String(req.body.clientTimestamp || new Date().toISOString()),
@@ -113,6 +127,7 @@ export function createBackupRouter(repository) {
           id: snapshot._id,
           email: snapshot.email || '',
           userName: snapshot.userName || '',
+          appType: snapshot.appType || 'weekly',
           createdAt: snapshot.createdAt,
           clientTimestamp: snapshot.clientTimestamp,
           stats: snapshot.stats,
@@ -161,8 +176,11 @@ export function createBackupRouter(repository) {
         return res.status(404).json({ error: 'Snapshot not found.' });
       }
       const authEmail = normalizeEmail(req.auth?.email);
-      if (!canAccessSnapshot(snapshot, authEmail)) {
-        return res.status(403).json({ error: 'Forbidden: snapshot belongs to another account.' });
+      const requestedAppType = req.query?.appType
+        ? normalizeAppType(req.query.appType)
+        : null;
+      if (!canAccessSnapshot(snapshot, authEmail, requestedAppType)) {
+        return res.status(403).json({ error: 'Forbidden: snapshot belongs to another account or app.' });
       }
       return res.json({ snapshot });
     } catch (err) {
@@ -177,8 +195,11 @@ export function createBackupRouter(repository) {
         return res.status(404).json({ error: 'Snapshot not found.' });
       }
       const authEmail = normalizeEmail(req.auth?.email);
-      if (!canAccessSnapshot(existing, authEmail)) {
-        return res.status(403).json({ error: 'Forbidden: snapshot belongs to another account.' });
+      const requestedAppType = req.query?.appType
+        ? normalizeAppType(req.query.appType)
+        : null;
+      if (!canAccessSnapshot(existing, authEmail, requestedAppType)) {
+        return res.status(403).json({ error: 'Forbidden: snapshot belongs to another account or app.' });
       }
       await repository.deleteSnapshotById(req.params.id);
       return res.json({ message: 'Snapshot deleted.', id: req.params.id });

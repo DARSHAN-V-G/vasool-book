@@ -14,6 +14,14 @@ const backupSnapshotSchema = new mongoose.Schema(
       default: '',
       trim: true,
     },
+    appType: {
+      type: String,
+      enum: ['weekly', 'daily'],
+      default: 'weekly',
+      index: true,
+      trim: true,
+      lowercase: true,
+    },
     appVersion: {
       type: String,
       default: '1.0.0',
@@ -50,6 +58,7 @@ const backupSnapshotSchema = new mongoose.Schema(
 );
 
 backupSnapshotSchema.index({ email: 1, createdAt: -1 });
+backupSnapshotSchema.index({ email: 1, appType: 1, createdAt: -1 });
 
 export const BackupSnapshot =
   mongoose.models.BackupSnapshot ||

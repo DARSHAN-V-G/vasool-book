@@ -10,9 +10,32 @@ function normalizeEmailOwner(ownerOrId) {
     : '';
 }
 
+function normalizeAppType(value) {
+  return typeof value === 'string' && value.trim().toLowerCase() === 'daily'
+    ? 'daily'
+    : 'weekly';
+}
+
 function buildOwnerQuery(ownerOrId) {
   const email = normalizeEmailOwner(ownerOrId);
-  return email ? { email } : null;
+  if (!email) return null;
+  const appType =
+    typeof ownerOrId === 'object' && ownerOrId !== null
+      ? normalizeAppType(ownerOrId.appType)
+      : 'weekly';
+
+  if (appType === 'daily') {
+    return { email, appType: 'daily' };
+  }
+  return {
+    email,
+    $or: [
+      { appType: 'weekly' },
+      { appType: { $exists: false } },
+      { appType: null },
+      { appType: '' },
+    ],
+  };
 }
 
 /**
@@ -23,9 +46,13 @@ export function createMongoBackupRepository(maxSnapshotsPerAccount = 30) {
     async createSnapshot(payload) {
       const doc = await BackupSnapshot.create(payload);
 
-      // Prune old snapshots beyond retention limit to keep Atlas free-tier lean.
+      // Prune old snapshots beyond retention limit to keep Atlas free-tier lean,
+      // scoped strictly per email + appType so weekly and daily backups never prune each other.
       const limit = Number(maxSnapshotsPerAccount) || 30;
-      const retentionQuery = payload.email ? { email: payload.email } : null;
+      const retentionQuery = buildOwnerQuery({
+        email: payload.email,
+        appType: payload.appType,
+      });
 
       if (limit > 0 && retentionQuery) {
         const extraDocs = await BackupSnapshot.find(retentionQuery)
@@ -56,7 +83,7 @@ export function createMongoBackupRepository(maxSnapshotsPerAccount = 30) {
       return BackupSnapshot.find(query)
         .sort({ createdAt: -1 })
         .limit(limit)
-        .select('email userName appVersion schemaVersion clientTimestamp note stats createdAt')
+        .select('email userName appType appVersion schemaVersion clientTimestamp note stats createdAt')
         .lean();
     },
 

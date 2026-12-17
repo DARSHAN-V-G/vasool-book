@@ -1,0 +1,43 @@
+{
+  "expo": {
+    "name": "Daily Vasool Book",
+    "slug": "daily-vasool-book",
+    "version": "1.0.0",
+    "icon": "./assets/icon.png",
+    "orientation": "default",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "android": {
+      "package": "com.dailyvasoolbook.ledger",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#FFFFFF"
+      },
+      "permissions": [
+        "USE_BIOMETRIC",
+        "USE_FINGERPRINT",
+        "ACCESS_NETWORK_STATE"
+      ]
+    },
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "Use Face ID or Touch ID to unlock your Daily Vasool Book ledger."
+      }
+    },
+    "plugins": [
+      "expo-sqlite",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Allow Daily Vasool Book to unlock with Face ID."
+        }
+      ],
+      "expo-asset",
+      "expo-font",
+      "expo-background-task",
+      "expo-secure-store",
+      "expo-sharing"
+    ]
+  }
+}

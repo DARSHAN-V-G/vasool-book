@@ -27,6 +27,19 @@ CREATE TABLE IF NOT EXISTS app_settings (
   collections_sort_mode TEXT NOT NULL DEFAULT 'GIVEN_DATE'
 );
 
+CREATE TABLE IF NOT EXISTS borrowers (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  second_name TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  area TEXT NOT NULL DEFAULT '',
+  collection_day INTEGER NOT NULL DEFAULT 0,
+  route_order INTEGER,
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_borrowers_name ON borrowers(name);
 CREATE INDEX IF NOT EXISTS idx_borrowers_day ON borrowers(collection_day);
 
