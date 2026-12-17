@@ -56,7 +56,7 @@ export function createMongoBackupRepository(maxSnapshotsPerAccount = 30) {
       return BackupSnapshot.find(query)
         .sort({ createdAt: -1 })
         .limit(limit)
-        .select('email appVersion schemaVersion clientTimestamp note stats createdAt')
+        .select('email userName appVersion schemaVersion clientTimestamp note stats createdAt')
         .lean();
     },
 

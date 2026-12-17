@@ -3,18 +3,35 @@ import { getTranslations, tFormat } from '../i18n';
 import {
   AppLanguage,
   AppSettings,
+  AuditAction,
+  AuditEntityType,
+  AuditFieldChange,
+  AuditLogEntry,
   BackupPayload,
   Borrower,
+  CollectionsSortMode,
   DashboardMetrics,
   Loan,
   LoanStatus,
   LoanTransaction,
   LoanType,
+  RestoreSafetySnapshot,
+  TrashEntityType,
+  TrashItem,
   WeekdayIndex,
 } from '../types/domain';
 import {
+  buildChangesSummary,
+  buildLoanEditChanges,
+  buildTransactionEditChanges,
+  computeTrashExpiryIso,
+} from '../utils/auditLogMath';
+import {
+  formatBorrowerDisplayName,
+  formatCurrency,
   getWeekdayFromIso,
   getWeekdayName,
+  isoToDmy,
   roundMoney,
   toIsoDate,
   toTimeString,
@@ -45,6 +62,9 @@ interface SettingsRow {
   device_id: string;
   last_backup_at: string | null;
   last_local_change_at: string | null;
+  pdf_reminder_enabled: number;
+  last_all_time_pdf_at: string | null;
+  collections_sort_mode?: string | null;
 }
 
 interface BorrowerRow {
@@ -54,6 +74,7 @@ interface BorrowerRow {
   phone: string;
   area: string;
   collection_day: number;
+  route_order?: number | null;
   notes: string;
   created_at: string;
   updated_at: string;
@@ -102,6 +123,41 @@ interface TransactionRow {
   created_at: string;
 }
 
+interface TrashRow {
+  id: string;
+  entity_type: TrashEntityType;
+  entity_id: string;
+  title: string;
+  subtitle: string;
+  amount: number;
+  payload_json: string;
+  deleted_at: string;
+  expires_at: string;
+}
+
+interface AuditLogRow {
+  id: string;
+  entity_type: AuditEntityType;
+  entity_id: string;
+  loan_id: string | null;
+  borrower_id: string | null;
+  borrower_name: string;
+  action: AuditAction;
+  summary: string;
+  changes_json: string;
+  created_at: string;
+}
+
+interface SafetySnapshotRow {
+  id: string;
+  created_at: string;
+  note: string;
+  borrower_count: number;
+  loan_count: number;
+  transaction_count: number;
+  payload_json: string;
+}
+
 function mapSettings(row: SettingsRow): AppSettings {
   return {
     language: row.language === 'en' ? 'en' : 'ta',
@@ -119,6 +175,10 @@ function mapSettings(row: SettingsRow): AppSettings {
     syncSecret: row.sync_secret || '',
     lastBackupAt: row.last_backup_at || null,
     lastLocalChangeAt: row.last_local_change_at || null,
+    pdfReminderEnabled: row.pdf_reminder_enabled !== 0,
+    lastAllTimePdfAt: row.last_all_time_pdf_at || null,
+    collectionsSortMode:
+      row.collections_sort_mode === 'ROUTE_ORDER' ? 'ROUTE_ORDER' : 'GIVEN_DATE',
   };
 }
 
@@ -130,6 +190,10 @@ function mapBorrower(row: BorrowerRow): Borrower {
     phone: row.phone,
     area: row.area,
     collectionDay: row.collection_day as WeekdayIndex,
+    routeOrder:
+      row.route_order !== null && row.route_order !== undefined
+        ? Number(row.route_order)
+        : null,
     notes: row.notes,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -183,6 +247,111 @@ function mapTransaction(row: TransactionRow): LoanTransaction {
   };
 }
 
+function mapTrashRow(row: TrashRow): TrashItem {
+  return {
+    id: row.id,
+    entityType: row.entity_type,
+    entityId: row.entity_id,
+    title: row.title,
+    subtitle: row.subtitle || '',
+    amount: Number(row.amount ?? 0),
+    payloadJson: row.payload_json,
+    deletedAt: row.deleted_at,
+    expiresAt: row.expires_at,
+  };
+}
+
+function mapAuditRow(row: AuditLogRow): AuditLogEntry {
+  let changes: AuditFieldChange[] = [];
+  try {
+    const parsed = JSON.parse(row.changes_json || '[]');
+    if (Array.isArray(parsed)) {
+      changes = parsed;
+    }
+  } catch {
+    changes = [];
+  }
+  return {
+    id: row.id,
+    entityType: row.entity_type,
+    entityId: row.entity_id,
+    loanId: row.loan_id ?? null,
+    borrowerId: row.borrower_id ?? null,
+    borrowerName: row.borrower_name || '',
+    action: row.action,
+    summary: row.summary || '',
+    changes,
+    createdAt: row.created_at,
+  };
+}
+
+async function insertAuditLogRow(
+  db: Awaited<ReturnType<typeof getDb>>,
+  entry: {
+    entityType: AuditEntityType;
+    entityId: string;
+    loanId?: string | null;
+    borrowerId?: string | null;
+    borrowerName: string;
+    action: AuditAction;
+    summary: string;
+    changes?: AuditFieldChange[];
+    createdAt?: string;
+  }
+): Promise<void> {
+  const id = `aud_${Crypto.randomUUID()}`;
+  const createdAt = entry.createdAt || new Date().toISOString();
+  await db.runAsync(
+    `INSERT INTO audit_logs (
+      id, entity_type, entity_id, loan_id, borrower_id, borrower_name, action, summary, changes_json, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      entry.entityType,
+      entry.entityId,
+      entry.loanId ?? null,
+      entry.borrowerId ?? null,
+      entry.borrowerName,
+      entry.action,
+      entry.summary,
+      JSON.stringify(entry.changes || []),
+      createdAt,
+    ]
+  );
+}
+
+async function insertTrashItemRow(
+  db: Awaited<ReturnType<typeof getDb>>,
+  entry: {
+    entityType: TrashEntityType;
+    entityId: string;
+    title: string;
+    subtitle: string;
+    amount: number;
+    payload: unknown;
+  }
+): Promise<void> {
+  const now = new Date().toISOString();
+  const expiresAt = computeTrashExpiryIso(now);
+  await db.runAsync('DELETE FROM trash_items WHERE expires_at <= ?', [now]);
+  await db.runAsync(
+    `INSERT INTO trash_items (
+      id, entity_type, entity_id, title, subtitle, amount, payload_json, deleted_at, expires_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      `tr_${Crypto.randomUUID()}`,
+      entry.entityType,
+      entry.entityId,
+      entry.title,
+      entry.subtitle,
+      roundMoney(entry.amount),
+      JSON.stringify(entry.payload),
+      now,
+      expiresAt,
+    ]
+  );
+}
+
 export async function hashPin(pin: string): Promise<string> {
   return Crypto.digestStringAsync(
     Crypto.CryptoDigestAlgorithm.SHA256,
@@ -207,6 +376,9 @@ const NON_DATA_SETTING_KEYS = new Set<keyof AppSettings>([
   'syncSecret',
   'lastBackupAt',
   'lastLocalChangeAt',
+  'pdfReminderEnabled',
+  'lastAllTimePdfAt',
+  'collectionsSortMode',
 ]);
 
 async function touchLocalDataChange(): Promise<void> {
@@ -256,7 +428,10 @@ export async function updateSettings(
       backup_email = ?,
       sync_secret = ?,
       last_backup_at = ?,
-      last_local_change_at = ?
+      last_local_change_at = ?,
+      pdf_reminder_enabled = ?,
+      last_all_time_pdf_at = ?,
+      collections_sort_mode = ?
      WHERE id = 1`,
     [
       merged.language,
@@ -274,6 +449,9 @@ export async function updateSettings(
       merged.syncSecret,
       merged.lastBackupAt,
       nextLastLocalChangeAt,
+      merged.pdfReminderEnabled ? 1 : 0,
+      merged.lastAllTimePdfAt,
+      merged.collectionsSortMode === 'ROUTE_ORDER' ? 'ROUTE_ORDER' : 'GIVEN_DATE',
     ]
   );
 
@@ -370,7 +548,7 @@ export async function changeBorrowerCollectionDay(
   await db.withTransactionAsync(async () => {
     await db.runAsync(
       `UPDATE borrowers
-       SET collection_day = ?, updated_at = ?
+       SET collection_day = ?, route_order = NULL, updated_at = ?
        WHERE id = ?`,
       [newDay, now, borrowerId]
     );
@@ -384,9 +562,58 @@ export async function changeBorrowerCollectionDay(
   await touchLocalDataChange();
 }
 
+export async function saveBorrowerRouteOrders(
+  orderedBorrowerIds: string[]
+): Promise<void> {
+  if (orderedBorrowerIds.length === 0) return;
+  const db = await getDb();
+  const now = new Date().toISOString();
+  await db.withTransactionAsync(async () => {
+    for (let idx = 0; idx < orderedBorrowerIds.length; idx++) {
+      await db.runAsync(
+        `UPDATE borrowers
+         SET route_order = ?, updated_at = ?
+         WHERE id = ?`,
+        [idx + 1, now, orderedBorrowerIds[idx]]
+      );
+    }
+  });
+  await touchLocalDataChange();
+}
+
 export async function deleteBorrower(id: string): Promise<void> {
   const db = await getDb();
-  await db.runAsync('DELETE FROM borrowers WHERE id = ?', [id]);
+  const borrower = await getBorrowerById(id);
+  if (!borrower) return;
+
+  const settings = await getSettings();
+  const bLoans = await listLoans(id);
+  const loanIds = new Set(bLoans.map((l) => l.id));
+  const bTxs = (await listTransactions()).filter(
+    (tx) => tx.borrowerId === id || loanIds.has(tx.loanId)
+  );
+  const displayName = formatBorrowerDisplayName(borrower);
+  const totalAmount = bLoans.reduce((s, l) => roundMoney(s + l.requestedAmount), 0);
+
+  await db.withTransactionAsync(async () => {
+    await insertTrashItemRow(db, {
+      entityType: 'BORROWER',
+      entityId: borrower.id,
+      title: displayName,
+      subtitle: `${bLoans.length} loans · ${bTxs.length} entries`,
+      amount: totalAmount,
+      payload: { borrower, loans: bLoans, transactions: bTxs },
+    });
+    await insertAuditLogRow(db, {
+      entityType: 'BORROWER',
+      entityId: borrower.id,
+      borrowerId: borrower.id,
+      borrowerName: displayName,
+      action: 'DELETE',
+      summary: `${displayName} (${bLoans.length} loans, ${formatCurrency(totalAmount, settings.currencySymbol)})`,
+    });
+    await db.runAsync('DELETE FROM borrowers WHERE id = ?', [id]);
+  });
   await touchLocalDataChange();
 }
 
@@ -759,6 +986,28 @@ export async function updateLoan(input: UpdateLoanInput): Promise<Loan> {
   }
 
   const now = new Date().toISOString();
+  const [borrower, settings] = await Promise.all([
+    getBorrowerById(loan.borrowerId),
+    getSettings(),
+  ]);
+  const borrowerName = borrower ? formatBorrowerDisplayName(borrower) : '';
+
+  const previewNewLoan: Loan = {
+    ...loan,
+    requestedAmount,
+    upfrontDeduction,
+    weeklyInstallment:
+      loan.loanType === 'MONTHLY_INTEREST' ? monthlyInterestAmount : weeklyInstallment,
+    targetWeeks: loan.loanType === 'MONTHLY_INTEREST' ? 1 : targetWeeks,
+    totalPayable,
+    interestRatePercent,
+    monthlyInterestAmount,
+    monthlyDueDay,
+    startDate: input.startDate,
+    notes: input.notes.trim(),
+  };
+  const changes = buildLoanEditChanges(loan, previewNewLoan, settings.currencySymbol);
+
   await db.withTransactionAsync(async () => {
     await db.runAsync(
       `UPDATE loans
@@ -796,6 +1045,19 @@ export async function updateLoan(input: UpdateLoanInput): Promise<Loan> {
       ]
     );
     await recomputeLoanTotals(loan.id);
+    if (changes.length > 0) {
+      await insertAuditLogRow(db, {
+        entityType: 'LOAN',
+        entityId: loan.id,
+        loanId: loan.id,
+        borrowerId: loan.borrowerId,
+        borrowerName,
+        action: 'EDIT',
+        summary: buildChangesSummary(changes),
+        changes,
+        createdAt: now,
+      });
+    }
   });
 
   const updated = await getLoanById(loan.id);
@@ -918,6 +1180,23 @@ export async function updateTransaction(input: {
   );
   const periodNumber = computeTxPeriodNumber(loan, otherTxs, input.txDate);
   const txTime = input.txTime?.trim() || existingRow.tx_time || toTimeString();
+  const [borrower, settings] = await Promise.all([
+    getBorrowerById(loan.borrowerId),
+    getSettings(),
+  ]);
+  const borrowerName = borrower ? formatBorrowerDisplayName(borrower) : '';
+  const oldTx = mapTransaction(existingRow);
+  const changes = buildTransactionEditChanges(
+    oldTx,
+    {
+      type: input.type,
+      amount,
+      txDate: input.txDate,
+      txTime,
+      note: input.note,
+    },
+    settings.currencySymbol
+  );
 
   await db.withTransactionAsync(async () => {
     await db.runAsync(
@@ -935,6 +1214,18 @@ export async function updateTransaction(input: {
       ]
     );
     await recomputeLoanTotals(loan.id);
+    if (changes.length > 0) {
+      await insertAuditLogRow(db, {
+        entityType: 'TRANSACTION',
+        entityId: input.txId,
+        loanId: loan.id,
+        borrowerId: loan.borrowerId,
+        borrowerName,
+        action: 'EDIT',
+        summary: buildChangesSummary(changes),
+        changes,
+      });
+    }
   });
   await touchLocalDataChange();
 }
@@ -950,7 +1241,31 @@ export async function deleteTransaction(txId: string): Promise<void> {
     throw new Error('Cannot delete a renewal settlement entry directly.');
   }
 
+  const tx = mapTransaction(row);
+  const [borrower, settings] = await Promise.all([
+    getBorrowerById(row.borrower_id),
+    getSettings(),
+  ]);
+  const borrowerName = borrower ? formatBorrowerDisplayName(borrower) : '';
+
   await db.withTransactionAsync(async () => {
+    await insertTrashItemRow(db, {
+      entityType: 'TRANSACTION',
+      entityId: tx.id,
+      title: borrowerName || 'Payment',
+      subtitle: `${tx.type} · ${isoToDmy(tx.txDate, '/')}`,
+      amount: tx.amount,
+      payload: { transaction: tx },
+    });
+    await insertAuditLogRow(db, {
+      entityType: 'TRANSACTION',
+      entityId: tx.id,
+      loanId: tx.loanId,
+      borrowerId: tx.borrowerId,
+      borrowerName,
+      action: 'DELETE',
+      summary: `${formatCurrency(tx.amount, settings.currencySymbol)} (${isoToDmy(tx.txDate, '/')})`,
+    });
     await db.runAsync('DELETE FROM transactions WHERE id = ?', [txId]);
     await recomputeLoanTotals(row.loan_id);
   });
@@ -959,8 +1274,339 @@ export async function deleteTransaction(txId: string): Promise<void> {
 
 export async function deleteLoan(loanId: string): Promise<void> {
   const db = await getDb();
-  await db.runAsync('DELETE FROM loans WHERE id = ?', [loanId]);
+  const loan = await getLoanById(loanId);
+  if (!loan) return;
+
+  const [borrower, loanTxs, settings] = await Promise.all([
+    getBorrowerById(loan.borrowerId),
+    listTransactions(loanId),
+    getSettings(),
+  ]);
+  const borrowerName = borrower ? formatBorrowerDisplayName(borrower) : '';
+
+  await db.withTransactionAsync(async () => {
+    await insertTrashItemRow(db, {
+      entityType: 'LOAN',
+      entityId: loan.id,
+      title: borrowerName || 'Loan',
+      subtitle: `${loan.loanType === 'MONTHLY_INTEREST' ? 'Monthly' : 'Weekly'} · ${isoToDmy(loan.startDate, '/')} · ${loanTxs.length} entries`,
+      amount: loan.requestedAmount,
+      payload: { loan, transactions: loanTxs },
+    });
+    await insertAuditLogRow(db, {
+      entityType: 'LOAN',
+      entityId: loan.id,
+      loanId: loan.id,
+      borrowerId: loan.borrowerId,
+      borrowerName,
+      action: 'DELETE',
+      summary: `${formatCurrency(loan.requestedAmount, settings.currencySymbol)} (${isoToDmy(loan.startDate, '/')})`,
+    });
+    await db.runAsync('DELETE FROM loans WHERE id = ?', [loanId]);
+  });
   await touchLocalDataChange();
+}
+
+export async function listTrashItems(): Promise<TrashItem[]> {
+  const db = await getDb();
+  const now = new Date().toISOString();
+  await db.runAsync('DELETE FROM trash_items WHERE expires_at <= ?', [now]);
+  const rows = await db.getAllAsync<TrashRow>(
+    'SELECT * FROM trash_items ORDER BY deleted_at DESC'
+  );
+  return rows.map(mapTrashRow);
+}
+
+export async function permanentlyDeleteTrashItem(trashId: string): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('DELETE FROM trash_items WHERE id = ?', [trashId]);
+}
+
+export async function emptyTrash(): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('DELETE FROM trash_items');
+}
+
+export async function restoreTrashItem(trashId: string): Promise<void> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<TrashRow>(
+    'SELECT * FROM trash_items WHERE id = ?',
+    [trashId]
+  );
+  if (!row) throw new Error('Deleted item not found or expired.');
+
+  const item = mapTrashRow(row);
+  const parsed = JSON.parse(item.payloadJson);
+  const settings = await getSettings();
+
+  if (item.entityType === 'TRANSACTION') {
+    const tx = parsed.transaction as LoanTransaction;
+    const parentLoan = await getLoanById(tx.loanId);
+    if (!parentLoan) {
+      throw new Error('Restore the parent loan from Trash before restoring this payment.');
+    }
+    const borrower = await getBorrowerById(tx.borrowerId);
+    const borrowerName = borrower ? formatBorrowerDisplayName(borrower) : item.title;
+
+    await db.withTransactionAsync(async () => {
+      await db.runAsync(
+        `INSERT OR REPLACE INTO transactions (
+          id, loan_id, borrower_id, type, amount, tx_date, tx_time, week_number, note, related_loan_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          tx.id,
+          tx.loanId,
+          tx.borrowerId,
+          tx.type,
+          tx.amount ?? 0,
+          tx.txDate,
+          tx.txTime || '',
+          tx.weekNumber ?? null,
+          tx.note || '',
+          tx.relatedLoanId || null,
+          tx.createdAt || new Date().toISOString(),
+        ]
+      );
+      await recomputeLoanTotals(tx.loanId);
+      await db.runAsync('DELETE FROM trash_items WHERE id = ?', [trashId]);
+      await insertAuditLogRow(db, {
+        entityType: 'TRANSACTION',
+        entityId: tx.id,
+        loanId: tx.loanId,
+        borrowerId: tx.borrowerId,
+        borrowerName,
+        action: 'RESTORE',
+        summary: `${formatCurrency(tx.amount, settings.currencySymbol)} (${isoToDmy(tx.txDate, '/')})`,
+      });
+    });
+  } else if (item.entityType === 'LOAN') {
+    const loan = parsed.loan as Loan;
+    const txs = (parsed.transactions || []) as LoanTransaction[];
+    const parentBorrower = await getBorrowerById(loan.borrowerId);
+    if (!parentBorrower) {
+      throw new Error('Restore the borrower from Trash before restoring this loan.');
+    }
+    const borrowerName = formatBorrowerDisplayName(parentBorrower);
+
+    await db.withTransactionAsync(async () => {
+      await db.runAsync(
+        `INSERT OR REPLACE INTO loans (
+          id, borrower_id, loan_type, requested_amount, upfront_deduction, disbursed_amount,
+          settled_old_balance, net_cash_handed, weekly_installment, target_weeks,
+          total_payable, total_paid, interest_rate_percent, monthly_interest_amount,
+          monthly_due_day, recalc_interest_on_principal, principal_remaining,
+          interest_paid_total, principal_returned_total,
+          status, settled_by_loan_id, start_date, collection_day, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          loan.id,
+          loan.borrowerId,
+          loan.loanType === 'MONTHLY_INTEREST' ? 'MONTHLY_INTEREST' : 'WEEKLY',
+          loan.requestedAmount,
+          loan.upfrontDeduction ?? 0,
+          loan.disbursedAmount,
+          loan.settledOldBalance ?? 0,
+          loan.netCashHanded ?? loan.disbursedAmount,
+          loan.weeklyInstallment ?? 0,
+          loan.targetWeeks ?? 10,
+          loan.totalPayable,
+          loan.totalPaid ?? 0,
+          loan.interestRatePercent ?? 0,
+          loan.monthlyInterestAmount ?? 0,
+          loan.monthlyDueDay ?? 1,
+          loan.recalcInterestOnPrincipal === false ? 0 : 1,
+          loan.principalRemaining ?? 0,
+          loan.interestPaidTotal ?? 0,
+          loan.principalReturnedTotal ?? 0,
+          loan.status || 'ACTIVE',
+          loan.settledByLoanId || null,
+          loan.startDate,
+          loan.collectionDay ?? 0,
+          loan.notes || '',
+          loan.createdAt || new Date().toISOString(),
+          new Date().toISOString(),
+        ]
+      );
+      for (const tx of txs) {
+        await db.runAsync(
+          `INSERT OR REPLACE INTO transactions (
+            id, loan_id, borrower_id, type, amount, tx_date, tx_time, week_number, note, related_loan_id, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            tx.id,
+            tx.loanId,
+            tx.borrowerId,
+            tx.type,
+            tx.amount ?? 0,
+            tx.txDate,
+            tx.txTime || '',
+            tx.weekNumber ?? null,
+            tx.note || '',
+            tx.relatedLoanId || null,
+            tx.createdAt || new Date().toISOString(),
+          ]
+        );
+      }
+      await recomputeLoanTotals(loan.id);
+      await db.runAsync('DELETE FROM trash_items WHERE id = ?', [trashId]);
+      await insertAuditLogRow(db, {
+        entityType: 'LOAN',
+        entityId: loan.id,
+        loanId: loan.id,
+        borrowerId: loan.borrowerId,
+        borrowerName,
+        action: 'RESTORE',
+        summary: `${formatCurrency(loan.requestedAmount, settings.currencySymbol)} (${txs.length} entries)`,
+      });
+    });
+  } else if (item.entityType === 'BORROWER') {
+    const b = parsed.borrower as Borrower;
+    const bLoans = (parsed.loans || []) as Loan[];
+    const bTxs = (parsed.transactions || []) as LoanTransaction[];
+    const borrowerName = formatBorrowerDisplayName(b);
+
+    await db.withTransactionAsync(async () => {
+      await db.runAsync(
+        `INSERT OR REPLACE INTO borrowers (id, name, second_name, phone, area, collection_day, route_order, notes, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          b.id,
+          b.name,
+          b.secondName || '',
+          b.phone || '',
+          b.area || '',
+          b.collectionDay ?? 0,
+          b.routeOrder ?? null,
+          b.notes || '',
+          b.createdAt || new Date().toISOString(),
+          new Date().toISOString(),
+        ]
+      );
+      for (const loan of bLoans) {
+        await db.runAsync(
+          `INSERT OR REPLACE INTO loans (
+            id, borrower_id, loan_type, requested_amount, upfront_deduction, disbursed_amount,
+            settled_old_balance, net_cash_handed, weekly_installment, target_weeks,
+            total_payable, total_paid, interest_rate_percent, monthly_interest_amount,
+            monthly_due_day, recalc_interest_on_principal, principal_remaining,
+            interest_paid_total, principal_returned_total,
+            status, settled_by_loan_id, start_date, collection_day, notes, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            loan.id,
+            loan.borrowerId,
+            loan.loanType === 'MONTHLY_INTEREST' ? 'MONTHLY_INTEREST' : 'WEEKLY',
+            loan.requestedAmount,
+            loan.upfrontDeduction ?? 0,
+            loan.disbursedAmount,
+            loan.settledOldBalance ?? 0,
+            loan.netCashHanded ?? loan.disbursedAmount,
+            loan.weeklyInstallment ?? 0,
+            loan.targetWeeks ?? 10,
+            loan.totalPayable,
+            loan.totalPaid ?? 0,
+            loan.interestRatePercent ?? 0,
+            loan.monthlyInterestAmount ?? 0,
+            loan.monthlyDueDay ?? 1,
+            loan.recalcInterestOnPrincipal === false ? 0 : 1,
+            loan.principalRemaining ?? 0,
+            loan.interestPaidTotal ?? 0,
+            loan.principalReturnedTotal ?? 0,
+            loan.status || 'ACTIVE',
+            loan.settledByLoanId || null,
+            loan.startDate,
+            loan.collectionDay ?? 0,
+            loan.notes || '',
+            loan.createdAt || new Date().toISOString(),
+            new Date().toISOString(),
+          ]
+        );
+      }
+      for (const tx of bTxs) {
+        await db.runAsync(
+          `INSERT OR REPLACE INTO transactions (
+            id, loan_id, borrower_id, type, amount, tx_date, tx_time, week_number, note, related_loan_id, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            tx.id,
+            tx.loanId,
+            tx.borrowerId,
+            tx.type,
+            tx.amount ?? 0,
+            tx.txDate,
+            tx.txTime || '',
+            tx.weekNumber ?? null,
+            tx.note || '',
+            tx.relatedLoanId || null,
+            tx.createdAt || new Date().toISOString(),
+          ]
+        );
+      }
+      await db.runAsync('DELETE FROM trash_items WHERE id = ?', [trashId]);
+      await insertAuditLogRow(db, {
+        entityType: 'BORROWER',
+        entityId: b.id,
+        borrowerId: b.id,
+        borrowerName,
+        action: 'RESTORE',
+        summary: `${borrowerName} (${bLoans.length} loans)`,
+      });
+    });
+  }
+
+  await touchLocalDataChange();
+}
+
+export async function listAuditLogs(options?: {
+  loanId?: string;
+  limit?: number;
+}): Promise<AuditLogEntry[]> {
+  const db = await getDb();
+  const limit = Math.min(200, Math.max(1, options?.limit ?? 100));
+  const rows = options?.loanId
+    ? await db.getAllAsync<AuditLogRow>(
+        'SELECT * FROM audit_logs WHERE loan_id = ? ORDER BY created_at DESC LIMIT ?',
+        [options.loanId, limit]
+      )
+    : await db.getAllAsync<AuditLogRow>(
+        'SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT ?',
+        [limit]
+      );
+  return rows.map(mapAuditRow);
+}
+
+export async function listRestoreSafetySnapshots(): Promise<RestoreSafetySnapshot[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<Omit<SafetySnapshotRow, 'payload_json'>>(
+    `SELECT id, created_at, note, borrower_count, loan_count, transaction_count
+     FROM restore_safety_snapshots
+     ORDER BY created_at DESC`
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    createdAt: r.created_at,
+    note: r.note,
+    borrowerCount: r.borrower_count,
+    loanCount: r.loan_count,
+    transactionCount: r.transaction_count,
+  }));
+}
+
+export async function restoreFromSafetySnapshot(
+  safetyId: string
+): Promise<{ borrowers: number; loans: number; transactions: number }> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<SafetySnapshotRow>(
+    'SELECT * FROM restore_safety_snapshots WHERE id = ?',
+    [safetyId]
+  );
+  if (!row) {
+    throw new Error('Safety snapshot not found.');
+  }
+  const payload = JSON.parse(row.payload_json) as BackupPayload;
+  return restoreFromBackupPayload(payload, {
+    safetyNote: 'Pre-undo safety snapshot',
+  });
 }
 
 export async function computeDashboardMetrics(
@@ -1057,12 +1703,15 @@ export async function computeDashboardMetrics(
 }
 
 export async function exportFullBackupPayload(note = ''): Promise<BackupPayload> {
-  const [settings, borrowers, loans, transactions] = await Promise.all([
-    getSettings(),
-    listBorrowers(),
-    listLoans(),
-    listTransactions(),
-  ]);
+  const [settings, borrowers, loans, transactions, trashItems, auditLogs] =
+    await Promise.all([
+      getSettings(),
+      listBorrowers(),
+      listLoans(),
+      listTransactions(),
+      listTrashItems(),
+      listAuditLogs({ limit: 200 }),
+    ]);
 
   return {
     email: settings.backupEmail,
@@ -1086,15 +1735,69 @@ export async function exportFullBackupPayload(note = ''): Promise<BackupPayload>
       borrowers,
       loans,
       transactions,
+      trashItems,
+      auditLogs,
     },
   };
 }
 
 export async function restoreFromBackupPayload(
-  payload: BackupPayload
-): Promise<{ borrowers: number; loans: number; transactions: number }> {
+  payload: BackupPayload,
+  options?: { skipSafetySnapshot?: boolean; safetyNote?: string }
+): Promise<{
+  borrowers: number;
+  loans: number;
+  transactions: number;
+  safetySnapshotSaved: boolean;
+}> {
   const db = await getDb();
-  const { settings, borrowers = [], loans = [], transactions = [] } = payload.data;
+  const {
+    settings,
+    borrowers = [],
+    loans = [],
+    transactions = [],
+    trashItems,
+    auditLogs,
+  } = payload.data;
+
+  let safetySnapshotSaved = false;
+  if (!options?.skipSafetySnapshot) {
+    const existingCounts = await Promise.all([
+      db.getFirstAsync<{ cnt: number }>('SELECT COUNT(*) as cnt FROM borrowers'),
+      db.getFirstAsync<{ cnt: number }>('SELECT COUNT(*) as cnt FROM loans'),
+      db.getFirstAsync<{ cnt: number }>('SELECT COUNT(*) as cnt FROM transactions'),
+    ]);
+    const hasLocalData = existingCounts.some((c) => Number(c?.cnt ?? 0) > 0);
+    if (hasLocalData) {
+      const currentPayload = await exportFullBackupPayload(
+        options?.safetyNote || 'Pre-restore safety snapshot'
+      );
+      const safetyId = `safe_${Crypto.randomUUID()}`;
+      const now = new Date().toISOString();
+      await db.runAsync(
+        `INSERT INTO restore_safety_snapshots (
+          id, created_at, note, borrower_count, loan_count, transaction_count, payload_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          safetyId,
+          now,
+          options?.safetyNote || 'Pre-restore safety snapshot',
+          currentPayload.data.borrowers.length,
+          currentPayload.data.loans.length,
+          currentPayload.data.transactions.length,
+          JSON.stringify(currentPayload),
+        ]
+      );
+      // Keep the latest 5 safety snapshots locally
+      await db.runAsync(
+        `DELETE FROM restore_safety_snapshots
+         WHERE id NOT IN (
+           SELECT id FROM restore_safety_snapshots ORDER BY created_at DESC LIMIT 5
+         )`
+      );
+      safetySnapshotSaved = true;
+    }
+  }
 
   await db.withTransactionAsync(async () => {
     await db.runAsync('DELETE FROM transactions');
@@ -1103,8 +1806,8 @@ export async function restoreFromBackupPayload(
 
     for (const b of borrowers) {
       await db.runAsync(
-        `INSERT INTO borrowers (id, name, second_name, phone, area, collection_day, notes, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO borrowers (id, name, second_name, phone, area, collection_day, route_order, notes, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           b.id,
           b.name,
@@ -1112,6 +1815,7 @@ export async function restoreFromBackupPayload(
           b.phone || '',
           b.area || '',
           b.collectionDay ?? 0,
+          b.routeOrder ?? null,
           b.notes || '',
           b.createdAt || new Date().toISOString(),
           b.updatedAt || new Date().toISOString(),
@@ -1183,8 +1887,65 @@ export async function restoreFromBackupPayload(
       );
     }
 
+    if (Array.isArray(trashItems)) {
+      await db.runAsync('DELETE FROM trash_items');
+      const now = new Date().toISOString();
+      for (const ti of trashItems) {
+        if (ti.expiresAt <= now) continue;
+        await db.runAsync(
+          `INSERT OR REPLACE INTO trash_items (
+            id, entity_type, entity_id, title, subtitle, amount, payload_json, deleted_at, expires_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            ti.id,
+            ti.entityType,
+            ti.entityId,
+            ti.title,
+            ti.subtitle || '',
+            ti.amount ?? 0,
+            ti.payloadJson,
+            ti.deletedAt,
+            ti.expiresAt,
+          ]
+        );
+      }
+    }
+
+    if (Array.isArray(auditLogs)) {
+      await db.runAsync('DELETE FROM audit_logs');
+      for (const entry of auditLogs) {
+        await db.runAsync(
+          `INSERT OR REPLACE INTO audit_logs (
+            id, entity_type, entity_id, loan_id, borrower_id, borrower_name, action, summary, changes_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            entry.id,
+            entry.entityType,
+            entry.entityId,
+            entry.loanId ?? null,
+            entry.borrowerId ?? null,
+            entry.borrowerName || '',
+            entry.action,
+            entry.summary || '',
+            JSON.stringify(entry.changes || []),
+            entry.createdAt,
+          ]
+        );
+      }
+    }
+
+    await insertAuditLogRow(db, {
+      entityType: 'RESTORE',
+      entityId: payload.clientTimestamp || new Date().toISOString(),
+      borrowerName: options?.safetyNote || 'Cloud Restore',
+      action: 'RESTORE',
+      summary: `${borrowers.length} borrowers, ${loans.length} loans, ${transactions.length} entries`,
+    });
+
     if (settings && typeof settings === 'object') {
       const lang: AppLanguage = settings.language === 'en' ? 'en' : 'ta';
+      const sortMode: CollectionsSortMode =
+        settings.collectionsSortMode === 'ROUTE_ORDER' ? 'ROUTE_ORDER' : 'GIVEN_DATE';
       const restoredDayDefaults = parseDayDefaultsJson(settings.dayDefaults);
       const restoredAt = new Date().toISOString();
       await db.runAsync(
@@ -1196,6 +1957,7 @@ export async function restoreFromBackupPayload(
           default_weekly_rate_percent = COALESCE(?, default_weekly_rate_percent),
           default_target_weeks = COALESCE(?, default_target_weeks),
           day_defaults_json = ?,
+          collections_sort_mode = ?,
           last_backup_at = ?,
           last_local_change_at = ?
          WHERE id = 1`,
@@ -1207,6 +1969,7 @@ export async function restoreFromBackupPayload(
           settings.defaultWeeklyRatePercent ?? null,
           settings.defaultTargetWeeks ?? null,
           JSON.stringify(restoredDayDefaults),
+          sortMode,
           restoredAt,
           restoredAt,
         ]
@@ -1224,5 +1987,6 @@ export async function restoreFromBackupPayload(
     borrowers: borrowers.length,
     loans: loans.length,
     transactions: transactions.length,
+    safetySnapshotSaved,
   };
 }

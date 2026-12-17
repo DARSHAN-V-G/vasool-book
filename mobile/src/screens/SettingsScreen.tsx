@@ -16,6 +16,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText as Text, AppTextInput as TextInput } from '../components/ScaledText';
+import { RecoveryModalMode, SafetyRecoveryModal } from '../components/SafetyRecoveryModal';
 import { useApp } from '../context/AppContext';
 import { exportFullBackupPayload, hashPin } from '../db/repository';
 import { useAndroidKeyboardHeight } from '../hooks/useAndroidKeyboardHeight';
@@ -27,6 +28,10 @@ import {
   testBackupServerConnection,
   uploadBackupToMongo,
 } from '../services/backupService';
+import {
+  sendTestPdfBackupNotification,
+  syncPdfBackupNotifications,
+} from '../services/pdfNotificationService';
 import { COLORS } from '../theme/colors';
 import { AppLanguage, DayLoanDefaults, WeekdayIndex } from '../types/domain';
 import {
@@ -102,6 +107,8 @@ export function SettingsScreen() {
   const [backupModalVisible, setBackupModalVisible] = useState(false);
   const [backupModalView, setBackupModalView] = useState<'MAIN' | 'HISTORY'>('MAIN');
   const [snapshots, setSnapshots] = useState<CloudSnapshotSummary[]>([]);
+  const [recoveryModalVisible, setRecoveryModalVisible] = useState(false);
+  const [recoveryModalMode, setRecoveryModalMode] = useState<RecoveryModalMode>('TRASH');
 
   useEffect(() => {
     setCurrencySymbol(settings.currencySymbol);
@@ -206,6 +213,32 @@ export function SettingsScreen() {
     });
     if (auth.success) {
       await updateAppSettings({ biometricEnabled: true });
+    }
+  };
+
+  const handleTogglePdfReminder = async (enabled: boolean) => {
+    await updateAppSettings({ pdfReminderEnabled: enabled });
+    if (enabled) {
+      const ok = await syncPdfBackupNotifications(
+        { ...settings, pdfReminderEnabled: true },
+        true
+      );
+      if (!ok) {
+        Alert.alert(t.common.error, t.settings.pdfReminderPermissionDenied);
+      }
+    }
+  };
+
+  const handleTestPdfReminder = async () => {
+    try {
+      const ok = await sendTestPdfBackupNotification(settings);
+      if (!ok) {
+        Alert.alert(t.common.error, t.settings.pdfReminderPermissionDenied);
+        return;
+      }
+      Alert.alert(t.common.success, t.settings.pdfReminderTestSent);
+    } catch (err) {
+      Alert.alert(t.common.error, (err as Error).message);
     }
   };
 
@@ -481,6 +514,17 @@ export function SettingsScreen() {
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>{t.settings.backupSection}</Text>
 
+        {authSession && (
+          <View style={styles.accountSummaryRow}>
+            <Ionicons name="logo-google" size={15} color={COLORS.primary} />
+            <Text style={styles.accountSummaryText} numberOfLines={1}>
+              {authSession.name?.trim()
+                ? `${authSession.name.trim()} · ${authSession.email}`
+                : authSession.email}
+            </Text>
+          </View>
+        )}
+
         <Text style={styles.metaText}>
           {t.settings.lastBackupLabel}{' '}
           {settings.lastBackupAt
@@ -504,7 +548,83 @@ export function SettingsScreen() {
           </View>
           <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
         </TouchableOpacity>
+
+        <View style={[styles.switchRow, { marginTop: 14, marginBottom: 4 }]}>
+          <Text style={styles.switchLabel}>{t.settings.pdfReminderToggleLabel}</Text>
+          <Switch
+            value={settings.pdfReminderEnabled}
+            onValueChange={handleTogglePdfReminder}
+            trackColor={{ true: COLORS.primary }}
+          />
+        </View>
+        <View style={styles.pdfMetaRow}>
+          <Text style={[styles.metaText, { marginBottom: 0, flex: 1 }]}>
+            {t.settings.pdfReminderLastLabel}{' '}
+            {settings.lastAllTimePdfAt
+              ? formatTimestampDate(settings.lastAllTimePdfAt)
+              : t.settings.neverBackedUp}
+          </Text>
+          <TouchableOpacity
+            style={styles.inlineBtn}
+            onPress={handleTestPdfReminder}
+          >
+            <Text style={styles.inlineBtnText}>{t.settings.pdfReminderTestBtn}</Text>
+          </TouchableOpacity>
+        </View>
       </View>
+
+      {/* Data Safety & Recovery */}
+      <View style={styles.card}>
+        <Text style={styles.sectionTitle}>{t.settings.recoverySection}</Text>
+
+        <TouchableOpacity
+          style={styles.backupLaunchBtn}
+          onPress={() => {
+            setRecoveryModalMode('TRASH');
+            setRecoveryModalVisible(true);
+          }}
+        >
+          <View style={styles.backupLaunchLeft}>
+            <Ionicons name="trash-outline" size={18} color={COLORS.primary} />
+            <Text style={styles.backupLaunchText}>{t.settings.trashBtn}</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.backupLaunchBtn, { marginTop: 8 }]}
+          onPress={() => {
+            setRecoveryModalMode('AUDIT');
+            setRecoveryModalVisible(true);
+          }}
+        >
+          <View style={styles.backupLaunchLeft}>
+            <Ionicons name="list-outline" size={18} color={COLORS.primary} />
+            <Text style={styles.backupLaunchText}>{t.settings.auditLogBtn}</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.backupLaunchBtn, { marginTop: 8 }]}
+          onPress={() => {
+            setRecoveryModalMode('SAFETY');
+            setRecoveryModalVisible(true);
+          }}
+        >
+          <View style={styles.backupLaunchLeft}>
+            <Ionicons name="shield-checkmark-outline" size={18} color={COLORS.primary} />
+            <Text style={styles.backupLaunchText}>{t.settings.safetyBackupsBtn}</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
+        </TouchableOpacity>
+      </View>
+
+      <SafetyRecoveryModal
+        visible={recoveryModalVisible}
+        initialMode={recoveryModalMode}
+        onClose={() => setRecoveryModalVisible(false)}
+      />
 
       <Modal
         visible={backupModalVisible}
@@ -566,6 +686,7 @@ export function SettingsScreen() {
                           {formatTimestampDate(snap.createdAt || snap.clientTimestamp)}
                         </Text>
                         <Text style={styles.snapMeta}>
+                          {snap.userName ? `${snap.userName} · ` : ''}
                           {snap.stats.borrowerCount} · {snap.stats.activeLoanCount}{' '}
                           active ·{' '}
                           {formatCurrency(
@@ -625,7 +746,19 @@ export function SettingsScreen() {
                       <Text style={styles.googleAccountLabel}>
                         {t.settings.googleSignedInAs}
                       </Text>
-                      <Text style={styles.googleAccountEmail} numberOfLines={1}>
+                      {Boolean(authSession.name?.trim()) && (
+                        <Text style={styles.googleAccountName} numberOfLines={1}>
+                          {authSession.name.trim()}
+                        </Text>
+                      )}
+                      <Text
+                        style={
+                          authSession.name?.trim()
+                            ? styles.googleAccountEmailSub
+                            : styles.googleAccountEmail
+                        }
+                        numberOfLines={1}
+                      >
                         {authSession.email}
                       </Text>
                     </View>
@@ -1160,14 +1293,25 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   backupLaunchLeft: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    marginRight: 8,
   },
   backupLaunchText: {
+    flex: 1,
+    flexShrink: 1,
     fontSize: 14,
     fontWeight: '700',
     color: COLORS.primary,
+  },
+  pdfMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginTop: 4,
   },
   sheetTitle: {
     fontSize: 17,
@@ -1214,11 +1358,39 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: COLORS.primary,
   },
+  googleAccountName: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+    marginTop: 2,
+  },
   googleAccountEmail: {
     fontSize: 13,
     fontWeight: '700',
     color: COLORS.textPrimary,
     marginTop: 2,
+  },
+  googleAccountEmailSub: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.textSecondary,
+    marginTop: 1,
+  },
+  accountSummaryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: COLORS.primaryLight,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    marginBottom: 8,
+  },
+  accountSummaryText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
   },
   signOutBtn: {
     paddingHorizontal: 10,

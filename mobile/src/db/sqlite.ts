@@ -24,6 +24,21 @@ async function ensureSettingsColumns(db: SQLite.SQLiteDatabase): Promise<void> {
       'ALTER TABLE app_settings ADD COLUMN last_local_change_at TEXT'
     );
   }
+  if (!names.has('pdf_reminder_enabled')) {
+    await db.execAsync(
+      'ALTER TABLE app_settings ADD COLUMN pdf_reminder_enabled INTEGER NOT NULL DEFAULT 1'
+    );
+  }
+  if (!names.has('last_all_time_pdf_at')) {
+    await db.execAsync(
+      'ALTER TABLE app_settings ADD COLUMN last_all_time_pdf_at TEXT'
+    );
+  }
+  if (!names.has('collections_sort_mode')) {
+    await db.execAsync(
+      "ALTER TABLE app_settings ADD COLUMN collections_sort_mode TEXT NOT NULL DEFAULT 'GIVEN_DATE'"
+    );
+  }
 }
 
 async function ensureTransactionColumns(db: SQLite.SQLiteDatabase): Promise<void> {
@@ -47,6 +62,9 @@ async function ensureBorrowerColumns(db: SQLite.SQLiteDatabase): Promise<void> {
     await db.execAsync(
       "ALTER TABLE borrowers ADD COLUMN second_name TEXT NOT NULL DEFAULT ''"
     );
+  }
+  if (!names.has('route_order')) {
+    await db.execAsync('ALTER TABLE borrowers ADD COLUMN route_order INTEGER');
   }
 }
 
@@ -92,6 +110,11 @@ async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
         SELECT b.collection_day FROM borrowers b WHERE b.id = loans.borrower_id
       );
   `);
+
+  // Purge soft-deleted items older than 30 days on startup
+  await db.runAsync('DELETE FROM trash_items WHERE expires_at <= ?', [
+    new Date().toISOString(),
+  ]);
 
   const existing = await db.getFirstAsync<{ id: number }>(
     'SELECT id FROM app_settings WHERE id = 1'

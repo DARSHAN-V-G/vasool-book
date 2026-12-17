@@ -37,6 +37,21 @@ import {
   splitWeeklyCollectionsByTerm,
 } from '../loanMath';
 import { buildBackupReportHtml } from '../pdfReportBuilder';
+import {
+  buildChangesSummary,
+  buildLoanEditChanges,
+  buildTransactionEditChanges,
+  computeTrashExpiryIso,
+  getTrashDaysRemaining,
+} from '../auditLogMath';
+import {
+  computeNextPdfReminderDates,
+  computePdfReminderContent,
+} from '../pdfReminderMath';
+import {
+  computeTodaySequenceRouteOrder,
+  sortRouteItems,
+} from '../routeOrder';
 
 function makeWeeklyLoan(overrides: Record<string, unknown> = {}) {
   return {
@@ -798,6 +813,8 @@ test('buildBackupReportHtml renders active Day->GivenDate 2-row sheets, wraps >1
     syncSecret: '',
     lastBackupAt: null,
     lastLocalChangeAt: null,
+    pdfReminderEnabled: true,
+    lastAllTimePdfAt: null,
   };
 
   const borrowers = [
@@ -923,6 +940,8 @@ test('buildBackupReportHtml renders active Day->GivenDate 2-row sheets, wraps >1
 
   const englishHtml = buildBackupReportHtml({
     settings: { ...baseSettings, language: 'en' },
+    authEmail: 'owner@example.com',
+    authName: 'Darshan V G',
     borrowers: borrowers as never,
     loans: [weeklyLoan, closedLoan, monthlyLoan] as never,
     transactions: txs as never,
@@ -932,6 +951,7 @@ test('buildBackupReportHtml renders active Day->GivenDate 2-row sheets, wraps >1
 
   assert.ok(englishHtml.includes('<html lang="en">'));
   assert.ok(englishHtml.includes('VGS Vasool Book'));
+  assert.ok(englishHtml.includes('Darshan V G'));
   assert.ok(englishHtml.includes('Section 1 · Executive Summary'));
   assert.ok(englishHtml.includes('Section 2 · Borrower Master Directory'));
   assert.ok(englishHtml.includes('Section 3 · Active Weekly Loan Sheets'));
@@ -960,4 +980,241 @@ test('buildBackupReportHtml renders active Day->GivenDate 2-row sheets, wraps >1
   assert.ok(novHtml.includes('>29/11<'));
   assert.ok(!novHtml.includes('>27/09<'));
   assert.ok(!novHtml.includes('>06/12<'));
+});
+
+test('auditLogMath tracks 30-day trash expiry and old -> new diffs for transactions and loans', () => {
+  const deletedAt = '2026-12-01T10:00:00.000Z';
+  const expiresAt = computeTrashExpiryIso(deletedAt);
+  assert.equal(expiresAt, '2026-12-31T10:00:00.000Z');
+  assert.equal(getTrashDaysRemaining(expiresAt, '2026-12-01T10:00:00.000Z'), 30);
+  assert.equal(getTrashDaysRemaining(expiresAt, '2026-12-30T10:00:00.000Z'), 1);
+  assert.equal(getTrashDaysRemaining(expiresAt, '2026-12-31T10:00:00.000Z'), 0);
+
+  const txChanges = buildTransactionEditChanges(
+    {
+      type: 'PAYMENT',
+      amount: 1250,
+      txDate: '2026-12-01',
+      txTime: '09:00',
+      note: 'Cash',
+    },
+    {
+      type: 'PAYMENT',
+      amount: 1500,
+      txDate: '2026-12-02',
+      txTime: '09:00',
+      note: 'GPay',
+    },
+    '₹'
+  );
+  assert.equal(txChanges.length, 3);
+  assert.deepEqual(txChanges[0], { field: 'Amount', oldVal: '₹1,250', newVal: '₹1,500' });
+  assert.ok(buildChangesSummary(txChanges).includes('₹1,250 → ₹1,500'));
+
+  const loanChanges = buildLoanEditChanges(
+    {
+      loanType: 'WEEKLY',
+      requestedAmount: 10000,
+      upfrontDeduction: 500,
+      weeklyInstallment: 1250,
+      targetWeeks: 10,
+      totalPayable: 12500,
+      interestRatePercent: 0,
+      monthlyInterestAmount: 0,
+      monthlyDueDay: 1,
+      startDate: '2026-12-01',
+      notes: '',
+    },
+    {
+      loanType: 'WEEKLY',
+      requestedAmount: 12000,
+      upfrontDeduction: 600,
+      weeklyInstallment: 1500,
+      targetWeeks: 10,
+      totalPayable: 15000,
+      interestRatePercent: 0,
+      monthlyInterestAmount: 0,
+      monthlyDueDay: 1,
+      startDate: '2026-12-01',
+      notes: 'Increased',
+    },
+    '₹'
+  );
+  assert.equal(loanChanges.length, 5);
+  assert.deepEqual(loanChanges[0], {
+    field: 'Adappu / Principal',
+    oldVal: '₹10,000',
+    newVal: '₹12,000',
+  });
+});
+
+test('pdfReminderMath formats Option C days-since-PDF notifications and schedules future evening triggers', () => {
+  const neverTa = computePdfReminderContent('ta', null, new Date(2026, 11, 13, 19, 30));
+  assert.ok(neverTa.title.includes('PDF'));
+  assert.ok(neverTa.body.includes('பதிவிறக்கவில்லை'));
+
+  const lastDownload = new Date(2026, 11, 6, 10, 0, 0).toISOString();
+  const trigger7 = new Date(2026, 11, 13, 19, 30, 0);
+  const dueEn = computePdfReminderContent('en', lastDownload, trigger7);
+  assert.equal(dueEn.title, 'All-Time PDF Backup Due');
+  assert.ok(dueEn.body.includes('7 days'));
+
+  const dueTa = computePdfReminderContent('ta', lastDownload, trigger7);
+  assert.ok(dueTa.body.includes('7 நாட்களாகிறது'));
+
+  const now = new Date(2026, 11, 6, 11, 0, 0);
+  const dates = computeNextPdfReminderDates(lastDownload, now);
+  assert.equal(dates.length, 4);
+  assert.equal(dates[0].getDate(), 13);
+  assert.equal(dates[0].getHours(), 19);
+  assert.equal(dates[0].getMinutes(), 30);
+});
+
+test('Option C routeOrder learns from past payment times even across skipped weeks, prioritizes explicit routeOrder, and moves paid below pending', () => {
+  const bRavi = {
+    id: 'b_ravi',
+    name: 'Ravi',
+    secondName: '',
+    phone: '',
+    area: '',
+    collectionDay: 0 as const,
+    routeOrder: null,
+    notes: '',
+    createdAt: '2026-10-01T00:00:00.000Z',
+    updatedAt: '',
+  };
+  const bKumar = {
+    ...bRavi,
+    id: 'b_kumar',
+    name: 'Kumar',
+  };
+  const bMani = {
+    ...bRavi,
+    id: 'b_mani',
+    name: 'Mani',
+  };
+
+  const lRavi = makeWeeklyLoan({ id: 'l_ravi', borrowerId: 'b_ravi', startDate: '2026-11-01' });
+  const lKumar = makeWeeklyLoan({ id: 'l_kumar', borrowerId: 'b_kumar', startDate: '2026-11-08' });
+  const lMani = makeWeeklyLoan({ id: 'l_mani', borrowerId: 'b_mani', startDate: '2026-11-15' });
+
+  // Kumar paid at 09:00, Mani at 09:30, Ravi skipped last week but paid at 08:30 two weeks ago
+  const txs = [
+    {
+      id: 't1',
+      loanId: 'l_ravi',
+      borrowerId: 'b_ravi',
+      type: 'PAYMENT' as const,
+      amount: 1250,
+      txDate: '2026-11-29',
+      txTime: '08:30',
+      weekNumber: 4,
+      note: '',
+      relatedLoanId: null,
+      createdAt: '2026-11-29T08:30:00.000Z',
+    },
+    {
+      id: 't2',
+      loanId: 'l_kumar',
+      borrowerId: 'b_kumar',
+      type: 'PAYMENT' as const,
+      amount: 1250,
+      txDate: '2026-12-06',
+      txTime: '09:00',
+      weekNumber: 4,
+      note: '',
+      relatedLoanId: null,
+      createdAt: '2026-12-06T09:00:00.000Z',
+    },
+    {
+      id: 't3',
+      loanId: 'l_mani',
+      borrowerId: 'b_mani',
+      type: 'PAYMENT' as const,
+      amount: 1250,
+      txDate: '2026-12-06',
+      txTime: '09:30',
+      weekNumber: 3,
+      note: '',
+      relatedLoanId: null,
+      createdAt: '2026-12-06T09:30:00.000Z',
+    },
+  ];
+
+  const makeItems = (borrowersList: typeof bRavi[], paidIds: Set<string>) =>
+    [
+      { loan: lKumar as never, borrower: borrowersList[1], txs: [], progress: { thisWeekStatus: paidIds.has('l_kumar') ? ('PAID' as const) : ('PENDING' as const) } as never },
+      { loan: lMani as never, borrower: borrowersList[2], txs: [], progress: { thisWeekStatus: paidIds.has('l_mani') ? ('PAID' as const) : ('PENDING' as const) } as never },
+      { loan: lRavi as never, borrower: borrowersList[0], txs: [], progress: { thisWeekStatus: paidIds.has('l_ravi') ? ('PAID' as const) : ('PENDING' as const) } as never },
+    ];
+
+  // Smart history order: Ravi (08:30, 2 wks ago) -> Kumar (09:00) -> Mani (09:30)
+  const initialRes = sortRouteItems(
+    makeItems([bRavi, bKumar, bMani], new Set()),
+    [lRavi, lKumar, lMani] as never,
+    txs
+  );
+  assert.deepEqual(
+    initialRes.pending.map((i) => i.borrower?.id),
+    ['b_ravi', 'b_kumar', 'b_mani']
+  );
+  assert.equal(initialRes.paid.length, 0);
+
+  // After collecting Ravi today -> Ravi moves down into paid, Kumar moves to top of pending
+  const afterRaviPaid = sortRouteItems(
+    makeItems([bRavi, bKumar, bMani], new Set(['l_ravi'])),
+    [lRavi, lKumar, lMani] as never,
+    txs
+  );
+  assert.deepEqual(
+    afterRaviPaid.pending.map((i) => i.borrower?.id),
+    ['b_kumar', 'b_mani']
+  );
+  assert.deepEqual(
+    afterRaviPaid.paid.map((i) => i.borrower?.id),
+    ['b_ravi']
+  );
+
+  // Explicit routeOrder overrides history
+  const pinnedRes = sortRouteItems(
+    makeItems(
+      [
+        { ...bRavi, routeOrder: 3 } as never,
+        { ...bKumar, routeOrder: 1 } as never,
+        { ...bMani, routeOrder: 2 } as never,
+      ],
+      new Set()
+    ),
+    [lRavi, lKumar, lMani] as never,
+    txs
+  );
+  assert.deepEqual(
+    pinnedRes.pending.map((i) => i.borrower?.id),
+    ['b_kumar', 'b_mani', 'b_ravi']
+  );
+
+  // Save today's sequence keeps non-payers anchored cleanly
+  const todayTxs = [
+    { ...txs[2], txDate: '2026-12-13', txTime: '08:05', createdAt: '2026-12-13T08:05:00.000Z' }, // Mani paid first
+    { ...txs[0], txDate: '2026-12-13', txTime: '08:20', createdAt: '2026-12-13T08:20:00.000Z' }, // Ravi paid second (Kumar skipped)
+  ];
+  const savedOrder = computeTodaySequenceRouteOrder(
+    ['b_ravi', 'b_kumar', 'b_mani'],
+    '2026-12-13',
+    todayTxs,
+    new Set(['l_ravi', 'l_kumar', 'l_mani'])
+  );
+  assert.deepEqual(savedOrder, ['b_mani', 'b_ravi', 'b_kumar']);
+
+  // Push to bottom moves uncollected borrower down so the next borrower sits at top
+  const afterPushRavi = sortRouteItems(
+    makeItems([bRavi, bKumar, bMani], new Set()),
+    [lRavi, lKumar, lMani] as never,
+    txs,
+    ['b_ravi']
+  );
+  assert.deepEqual(
+    afterPushRavi.pending.map((i) => i.borrower?.id),
+    ['b_kumar', 'b_mani', 'b_ravi']
+  );
 });

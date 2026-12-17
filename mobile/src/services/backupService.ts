@@ -60,6 +60,7 @@ export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export interface CloudSnapshotSummary {
   _id: string;
   email?: string;
+  userName?: string;
   clientTimestamp: string;
   createdAt: string;
   note?: string;
@@ -138,6 +139,7 @@ async function fetchWithTimeout(
 async function requireAuthenticatedSyncConfig(settings: AppSettings): Promise<{
   base: string;
   email: string;
+  userName: string;
   token: string;
 }> {
   const base = normalizeServerUrl(settings.backupServerUrl);
@@ -148,7 +150,12 @@ async function requireAuthenticatedSyncConfig(settings: AppSettings): Promise<{
   if (!session?.token || !isValidBackupEmail(session.email)) {
     throw new Error('Please sign in with Google before backing up or restoring.');
   }
-  return { base, email: session.email, token: session.token };
+  return {
+    base,
+    email: session.email,
+    userName: (session.name || '').trim(),
+    token: session.token,
+  };
 }
 
 async function handleAuthFailureStatus(res: Response): Promise<void> {
@@ -178,9 +185,12 @@ export async function uploadBackupToMongo(
   loanCount: number;
   savedAt: string;
 }> {
-  const { base, email, token } = await requireAuthenticatedSyncConfig(settings);
+  const { base, email, userName, token } = await requireAuthenticatedSyncConfig(settings);
   const payload = await exportFullBackupPayload(note);
   payload.email = email;
+  if (userName) {
+    payload.userName = userName;
+  }
 
   const res = await fetchWithTimeout(
     `${base}/api/backup`,

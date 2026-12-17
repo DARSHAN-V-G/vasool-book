@@ -9,6 +9,11 @@ const backupSnapshotSchema = new mongoose.Schema(
       trim: true,
       lowercase: true,
     },
+    userName: {
+      type: String,
+      default: '',
+      trim: true,
+    },
     appVersion: {
       type: String,
       default: '1.0.0',

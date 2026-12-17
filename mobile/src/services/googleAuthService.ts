@@ -172,7 +172,12 @@ export async function signInWithGoogleAndVerifyServer(
     const session: GoogleAuthSession = {
       token: String(json.token),
       email: String(json.user.email).trim().toLowerCase(),
-      name: String(json.user.name || response.data.user.name || ''),
+      name: String(
+        json.user.name ||
+          response.data.user.name ||
+          response.data.user.givenName ||
+          ''
+      ).trim(),
       signedInAt: new Date().toISOString(),
     };
 
@@ -200,5 +205,47 @@ export async function signInWithGoogleAndVerifyServer(
       }
     }
     throw err;
+  }
+}
+
+/**
+ * If an older saved session has no display name yet, silently fetch it
+ * from GET /api/auth/me and persist it to SecureStore.
+ */
+export async function refreshAuthSessionProfileIfNeeded(
+  serverUrl: string
+): Promise<GoogleAuthSession | null> {
+  const base = normalizeServerUrl(serverUrl);
+  if (!base) return null;
+
+  const existing = await getStoredAuthSession();
+  if (!existing?.token || existing.name.trim()) {
+    return existing;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(`${base}/api/auth/me`, {
+      headers: {
+        Authorization: `Bearer ${existing.token}`,
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    const fetchedName = String(json?.user?.name || '').trim();
+    if (!fetchedName) return null;
+
+    const updated: GoogleAuthSession = {
+      ...existing,
+      name: fetchedName,
+    };
+    await saveStoredAuthSession(updated);
+    return updated;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
 }

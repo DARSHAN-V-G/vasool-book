@@ -30,7 +30,7 @@ interface Props {
 }
 
 export function PdfExportModal({ visible, onClose }: Props) {
-  const { settings, authSession, t } = useApp();
+  const { settings, authSession, t, updateAppSettings } = useApp();
   const insets = useSafeAreaInsets();
 
   const [granularity, setGranularity] = useState<PdfReportGranularity>('ALL');
@@ -42,6 +42,8 @@ export function PdfExportModal({ visible, onClose }: Props) {
 
   useEffect(() => {
     if (visible) {
+      setGranularity('ALL');
+      setOffset(0);
       setCalendarVisible(false);
       setExporting(false);
     }
@@ -87,8 +89,14 @@ export function PdfExportModal({ visible, onClose }: Props) {
     try {
       await exportBackupPdfReport(
         authSession?.email || settings.backupEmail,
-        { granularity, window: selectedWindow }
+        { granularity, window: selectedWindow },
+        authSession?.name
       );
+      if (granularity === 'ALL') {
+        await updateAppSettings({
+          lastAllTimePdfAt: new Date().toISOString(),
+        });
+      }
       onClose();
     } catch (err) {
       Alert.alert(t.common.error, (err as Error).message);

@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import * as Notifications from 'expo-notifications';
 import { AppState } from 'react-native';
 import {
   computeDashboardMetrics,
@@ -14,6 +15,7 @@ import {
   listBorrowers,
   listLoans,
   listTransactions,
+  saveBorrowerRouteOrders,
   updateSettings as persistSettings,
 } from '../db/repository';
 import { getTranslations, TranslationKeys } from '../i18n';
@@ -28,12 +30,17 @@ import {
   getStoredAuthSession,
   GoogleAuthSession,
   GoogleSignInOutcome,
+  refreshAuthSessionProfileIfNeeded,
   signInWithGoogleAndVerifyServer,
 } from '../services/googleAuthService';
 import {
   AUTO_BACKUP_INTERVAL_MS,
   registerBackgroundBackupTask,
 } from '../services/backgroundBackupTask';
+import {
+  isPdfBackupNotificationResponse,
+  syncPdfBackupNotifications,
+} from '../services/pdfNotificationService';
 import {
   AppSettings,
   Borrower,
@@ -65,8 +72,11 @@ interface AppContextValue {
   metrics: DashboardMetrics;
   refreshAll: () => Promise<void>;
   updateAppSettings: (patch: Partial<AppSettings>) => Promise<void>;
+  saveRouteOrders: (orderedBorrowerIds: string[]) => Promise<void>;
   lastBorrowerCollectionDay: WeekdayIndex | null;
   setLastBorrowerCollectionDay: (day: WeekdayIndex | null) => void;
+  pendingOpenPdfExport: boolean;
+  clearPendingOpenPdfExport: () => void;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -85,6 +95,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   syncSecret: '',
   lastBackupAt: null,
   lastLocalChangeAt: null,
+  pdfReminderEnabled: true,
+  lastAllTimePdfAt: null,
+  collectionsSortMode: 'GIVEN_DATE',
 };
 
 const EMPTY_METRICS: DashboardMetrics = {
@@ -119,6 +132,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [startupAuthComplete, setStartupAuthComplete] = useState(false);
   const [lastBorrowerCollectionDay, setLastBorrowerCollectionDay] =
     useState<WeekdayIndex | null>(null);
+  const [pendingOpenPdfExport, setPendingOpenPdfExport] = useState(false);
+  const handledNotifIdRef = useRef<string | null>(null);
   const lastAutoAttemptAtRef = useRef<number>(0);
   const authPromptActiveRef = useRef<boolean>(false);
 
@@ -162,6 +177,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setMetrics(computed);
       setAuthSession(loadedSession);
       setAutoSyncStatus(deriveSyncStatus(loadedSettings, loadedSession));
+
+      if (
+        loadedSession &&
+        !loadedSession.name.trim() &&
+        loadedSettings.backupServerUrl.trim()
+      ) {
+        void refreshAuthSessionProfileIfNeeded(loadedSettings.backupServerUrl).then(
+          (refreshed) => {
+            if (refreshed && refreshed.name.trim()) {
+              setAuthSession(refreshed);
+            }
+          }
+        );
+      }
 
       if (isInitial) {
         const shouldLock =
@@ -262,6 +291,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, [ready, attemptPeriodicAutoSync]);
 
+  const lastNotificationResponse = Notifications.useLastNotificationResponse();
+
+  useEffect(() => {
+    if (
+      lastNotificationResponse &&
+      isPdfBackupNotificationResponse(lastNotificationResponse)
+    ) {
+      const id = lastNotificationResponse.notification.request.identifier;
+      if (handledNotifIdRef.current !== id) {
+        handledNotifIdRef.current = id;
+        setPendingOpenPdfExport(true);
+      }
+    }
+  }, [lastNotificationResponse]);
+
+  useEffect(() => {
+    if (!ready || !startupAuthComplete) return;
+    syncPdfBackupNotifications(settings, true).catch(() => {});
+  }, [
+    ready,
+    startupAuthComplete,
+    settings.pdfReminderEnabled,
+    settings.lastAllTimePdfAt,
+    settings.language,
+  ]);
+
   const refreshAll = useCallback(async () => {
     await loadData(false);
   }, [loadData]);
@@ -276,6 +331,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setAutoSyncStatus(deriveSyncStatus(updated, authSession));
     },
     [authSession, deriveSyncStatus]
+  );
+
+  const saveRouteOrders = useCallback(
+    async (orderedBorrowerIds: string[]) => {
+      await saveBorrowerRouteOrders(orderedBorrowerIds);
+      await loadData(false);
+    },
+    [loadData]
   );
 
   const completeStartupAuth = useCallback(() => {
@@ -309,6 +372,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const unlockApp = useCallback(() => setIsLocked(false), []);
   const lockApp = useCallback(() => setIsLocked(true), []);
+  const clearPendingOpenPdfExport = useCallback(
+    () => setPendingOpenPdfExport(false),
+    []
+  );
 
   const t = useMemo(() => getTranslations(settings.language), [settings.language]);
 
@@ -332,8 +399,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       metrics,
       refreshAll,
       updateAppSettings,
+      saveRouteOrders,
       lastBorrowerCollectionDay,
       setLastBorrowerCollectionDay,
+      pendingOpenPdfExport,
+      clearPendingOpenPdfExport,
     }),
     [
       ready,
@@ -354,7 +424,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       metrics,
       refreshAll,
       updateAppSettings,
+      saveRouteOrders,
       lastBorrowerCollectionDay,
+      pendingOpenPdfExport,
+      clearPendingOpenPdfExport,
     ]
   );
 

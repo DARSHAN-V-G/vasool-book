@@ -21,19 +21,10 @@ CREATE TABLE IF NOT EXISTS app_settings (
   sync_secret TEXT NOT NULL DEFAULT '',
   device_id TEXT NOT NULL DEFAULT 'default-financier',
   last_backup_at TEXT,
-  last_local_change_at TEXT
-);
-
-CREATE TABLE IF NOT EXISTS borrowers (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  second_name TEXT NOT NULL DEFAULT '',
-  phone TEXT NOT NULL DEFAULT '',
-  area TEXT NOT NULL DEFAULT '',
-  collection_day INTEGER NOT NULL DEFAULT 0,
-  notes TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  last_local_change_at TEXT,
+  pdf_reminder_enabled INTEGER NOT NULL DEFAULT 1,
+  last_all_time_pdf_at TEXT,
+  collections_sort_mode TEXT NOT NULL DEFAULT 'GIVEN_DATE'
 );
 
 CREATE INDEX IF NOT EXISTS idx_borrowers_name ON borrowers(name);
@@ -90,4 +81,46 @@ CREATE TABLE IF NOT EXISTS transactions (
 
 CREATE INDEX IF NOT EXISTS idx_tx_loan ON transactions(loan_id);
 CREATE INDEX IF NOT EXISTS idx_tx_date ON transactions(tx_date);
+
+CREATE TABLE IF NOT EXISTS restore_safety_snapshots (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  borrower_count INTEGER NOT NULL DEFAULT 0,
+  loan_count INTEGER NOT NULL DEFAULT 0,
+  transaction_count INTEGER NOT NULL DEFAULT 0,
+  payload_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_safety_created ON restore_safety_snapshots(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS trash_items (
+  id TEXT PRIMARY KEY,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  subtitle TEXT NOT NULL DEFAULT '',
+  amount REAL NOT NULL DEFAULT 0,
+  payload_json TEXT NOT NULL,
+  deleted_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_trash_expires ON trash_items(expires_at);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id TEXT PRIMARY KEY,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  loan_id TEXT,
+  borrower_id TEXT,
+  borrower_name TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  changes_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_loan_created ON audit_logs(loan_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
 `;

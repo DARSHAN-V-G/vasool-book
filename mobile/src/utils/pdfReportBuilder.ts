@@ -40,6 +40,7 @@ export interface PdfReportPeriod {
 export interface PdfReportInput {
   settings: AppSettings;
   authEmail?: string;
+  authName?: string;
   borrowers: Borrower[];
   loans: Loan[];
   transactions: LoanTransaction[];
@@ -53,6 +54,7 @@ interface PdfLabels {
   periodBadgeLabel: string;
   allTimeLabel: string;
   generatedLabel: string;
+  googleUserLabel: string;
   googleAccountLabel: string;
   offlineLabel: string;
   section1Title: string;
@@ -134,6 +136,7 @@ function getPdfLabels(language: AppLanguage): PdfLabels {
       periodBadgeLabel: 'காலம்',
       allTimeLabel: 'எல்லா காலமும்',
       generatedLabel: 'உருவாக்கியது',
+      googleUserLabel: 'பயனர்',
       googleAccountLabel: 'Google கணக்கு',
       offlineLabel: 'ஆஃப்லைன்',
       section1Title: 'பிரிவு 1 · மொத்த சுருக்கம்',
@@ -218,6 +221,7 @@ function getPdfLabels(language: AppLanguage): PdfLabels {
     periodBadgeLabel: 'Period',
     allTimeLabel: 'All-Time',
     generatedLabel: 'Generated',
+    googleUserLabel: 'User',
     googleAccountLabel: 'Google Account',
     offlineLabel: 'Offline',
     section1Title: 'Section 1 · Executive Summary',
@@ -353,6 +357,7 @@ export function buildBackupReportHtml(input: PdfReportInput): string {
   const {
     settings,
     authEmail,
+    authName,
     borrowers,
     loans,
     transactions,
@@ -365,6 +370,7 @@ export function buildBackupReportHtml(input: PdfReportInput): string {
   const sym = settings.currencySymbol || '₹';
   const todayIso = input.anchorIso || toIsoDate();
   const generatedText = input.generatedAtText || formatGeneratedStamp(todayIso);
+  const nameText = (authName || '').trim();
   const emailText = (authEmail || settings.backupEmail || '').trim() || L.offlineLabel;
 
   const isFiltered = Boolean(period && period.granularity !== 'ALL');
@@ -1363,6 +1369,7 @@ export function buildBackupReportHtml(input: PdfReportInput): string {
     </div>
     <div class="doc-meta">
       <div><strong>${escapeHtml(L.generatedLabel)}:</strong> ${escapeHtml(generatedText)}</div>
+      ${nameText ? `<div><strong>${escapeHtml(L.googleUserLabel)}:</strong> ${escapeHtml(nameText)}</div>` : ''}
       <div><strong>${escapeHtml(L.googleAccountLabel)}:</strong> ${escapeHtml(emailText)}</div>
     </div>
   </div>

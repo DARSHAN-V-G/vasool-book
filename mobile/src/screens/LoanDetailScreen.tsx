@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useRoute } from '@react-navigation/native';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   ScrollView,
@@ -11,8 +11,9 @@ import {
 import { AppText as Text } from '../components/ScaledText';
 import { CollectionModal } from '../components/CollectionModal';
 import { NewLoanModal } from '../components/NewLoanModal';
+import { SafetyRecoveryModal } from '../components/SafetyRecoveryModal';
 import { useApp } from '../context/AppContext';
-import { deleteLoan, deleteTransaction } from '../db/repository';
+import { deleteLoan, deleteTransaction, listAuditLogs } from '../db/repository';
 import { tFormat } from '../i18n';
 import { COLORS } from '../theme/colors';
 import { LoanTransaction } from '../types/domain';
@@ -38,6 +39,20 @@ export function LoanDetailScreen() {
   const [showEditLoan, setShowEditLoan] = useState(false);
   const [editingTx, setEditingTx] = useState<LoanTransaction | null>(null);
   const [showCut, setShowCut] = useState(false);
+  const [showAuditModal, setShowAuditModal] = useState(false);
+  const [auditCount, setAuditCount] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    listAuditLogs({ loanId, limit: 100 })
+      .then((rows) => {
+        if (active) setAuditCount(rows.length);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [loanId, transactions.length, loans]);
 
   const loan = useMemo(() => loans.find((l) => l.id === loanId) || null, [loans, loanId]);
   const borrower = useMemo(
@@ -537,6 +552,23 @@ export function LoanDetailScreen() {
         editingLoan={loan}
         onClose={() => setShowEditLoan(false)}
       />
+
+      <TouchableOpacity
+        style={styles.auditBtn}
+        onPress={() => setShowAuditModal(true)}
+      >
+        <Ionicons name="time-outline" size={16} color={COLORS.primary} />
+        <Text style={styles.auditBtnText}>
+          {tFormat(t.loanDetail.editHistoryBtn, { count: auditCount })}
+        </Text>
+      </TouchableOpacity>
+
+      <SafetyRecoveryModal
+        visible={showAuditModal}
+        initialMode="AUDIT"
+        loanIdFilter={loan.id}
+        onClose={() => setShowAuditModal(false)}
+      />
     </ScrollView>
   );
 }
@@ -545,6 +577,23 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: COLORS.bg,
+  },
+  auditBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: 14,
+    paddingVertical: 11,
+    borderRadius: 10,
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+  },
+  auditBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.primary,
   },
   content: {
     padding: 14,

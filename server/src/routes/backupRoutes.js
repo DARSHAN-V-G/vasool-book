@@ -87,9 +87,11 @@ export function createBackupRouter(repository) {
       }
 
       const email = authEmail || normalizeEmail(req.body.email);
+      const userName = String(req.auth?.name || req.body.userName || '').trim();
       const stats = computeStats(req.body.data);
       const snapshot = await repository.createSnapshot({
         email,
+        userName,
         appVersion: String(req.body.appVersion || '1.0.0'),
         schemaVersion: Number(req.body.schemaVersion || 1),
         clientTimestamp: String(req.body.clientTimestamp || new Date().toISOString()),
@@ -100,6 +102,8 @@ export function createBackupRouter(repository) {
           borrowers: req.body.data.borrowers,
           loans: req.body.data.loans,
           transactions: req.body.data.transactions,
+          trashItems: Array.isArray(req.body.data.trashItems) ? req.body.data.trashItems : [],
+          auditLogs: Array.isArray(req.body.data.auditLogs) ? req.body.data.auditLogs : [],
         },
       });
 
@@ -108,6 +112,7 @@ export function createBackupRouter(repository) {
         snapshot: {
           id: snapshot._id,
           email: snapshot.email || '',
+          userName: snapshot.userName || '',
           createdAt: snapshot.createdAt,
           clientTimestamp: snapshot.clientTimestamp,
           stats: snapshot.stats,

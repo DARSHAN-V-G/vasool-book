@@ -31,7 +31,8 @@ function buildPdfFileName(period: PdfReportPeriod | undefined, todayIso: string)
 
 export async function exportBackupPdfReport(
   authEmail?: string,
-  period?: PdfReportPeriod
+  period?: PdfReportPeriod,
+  authName?: string
 ): Promise<string> {
   const [settings, borrowers, loans, transactions] = await Promise.all([
     getSettings(),
@@ -46,6 +47,7 @@ export async function exportBackupPdfReport(
   const html = buildBackupReportHtml({
     settings,
     authEmail,
+    authName,
     borrowers,
     loans,
     transactions,

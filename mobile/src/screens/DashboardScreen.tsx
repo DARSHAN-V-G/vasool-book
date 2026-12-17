@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
-import React, { useLayoutEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import {
   ScrollView,
   StyleSheet,
@@ -14,6 +14,7 @@ import { NewLoanModal } from '../components/NewLoanModal';
 import { PdfExportModal } from '../components/PdfExportModal';
 import { PeriodMetricsCard } from '../components/PeriodMetricsCard';
 import { useApp } from '../context/AppContext';
+import { tFormat } from '../i18n';
 import { COLORS } from '../theme/colors';
 import {
   formatCurrency,
@@ -24,11 +25,28 @@ import { computeCurrentWeekSummary } from '../utils/analyticsMath';
 import { WeekdayIndex } from '../types/domain';
 
 export function DashboardScreen() {
-  const { settings, t, metrics, borrowers, loans, transactions } = useApp();
+  const {
+    settings,
+    authSession,
+    t,
+    metrics,
+    borrowers,
+    loans,
+    transactions,
+    pendingOpenPdfExport,
+    clearPendingOpenPdfExport,
+  } = useApp();
   const navigation = useNavigation<any>();
   const [showNewLoan, setShowNewLoan] = useState(false);
   const [showAddBorrower, setShowAddBorrower] = useState(false);
   const [showPdfModal, setShowPdfModal] = useState(false);
+
+  useEffect(() => {
+    if (pendingOpenPdfExport) {
+      setShowPdfModal(true);
+      clearPendingOpenPdfExport();
+    }
+  }, [pendingOpenPdfExport, clearPendingOpenPdfExport]);
 
   useLayoutEffect(() => {
     navigation.setOptions({
@@ -47,6 +65,7 @@ export function DashboardScreen() {
 
   const todayDow = new Date().getDay() as WeekdayIndex;
   const todayIso = toIsoDate();
+  const signedInUserName = (authSession?.name || '').trim();
   const currentWeekSummary = useMemo(
     () =>
       computeCurrentWeekSummary(loans, transactions, todayIso, settings.language),
@@ -56,9 +75,23 @@ export function DashboardScreen() {
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <View style={styles.heroCard}>
-        <Text style={styles.heroGreeting}>
-          {getWeekdayName(todayDow, settings.language)}
-        </Text>
+        {signedInUserName ? (
+          <View style={styles.heroTopRow}>
+            <View style={styles.heroUserWrap}>
+              <Ionicons name="person-circle-outline" size={16} color="#E0F4FE" />
+              <Text style={styles.heroUserGreeting} numberOfLines={1}>
+                {tFormat(t.dashboard.welcomeUser, { name: signedInUserName })}
+              </Text>
+            </View>
+            <Text style={styles.heroDayLabel}>
+              {getWeekdayName(todayDow, settings.language)}
+            </Text>
+          </View>
+        ) : (
+          <Text style={styles.heroGreeting}>
+            {getWeekdayName(todayDow, settings.language)}
+          </Text>
+        )}
         <View style={styles.heroRow}>
           <View style={styles.heroCol}>
             <Text style={styles.heroSubLabel}>{t.dashboard.collectedToday}</Text>
@@ -237,6 +270,30 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     marginBottom: 10,
+  },
+  heroTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 10,
+  },
+  heroUserWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  heroUserGreeting: {
+    color: COLORS.white,
+    fontSize: 13.5,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  heroDayLabel: {
+    color: '#BAE6FD',
+    fontSize: 12,
+    fontWeight: '600',
   },
   heroRow: {
     flexDirection: 'row',

@@ -2,6 +2,8 @@ export type WeekdayIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6; // 0 = Sunday .. 6 = Satur
 
 export type AppLanguage = 'en' | 'ta';
 
+export type CollectionsSortMode = 'GIVEN_DATE' | 'ROUTE_ORDER';
+
 export type LoanStatus = 'ACTIVE' | 'COMPLETED' | 'SETTLED';
 
 export type LoanType = 'WEEKLY' | 'MONTHLY_INTEREST';
@@ -37,6 +39,9 @@ export interface AppSettings {
   syncSecret: string;
   lastBackupAt: string | null;
   lastLocalChangeAt: string | null;
+  pdfReminderEnabled: boolean;
+  lastAllTimePdfAt: string | null;
+  collectionsSortMode?: CollectionsSortMode;
 }
 
 export interface Borrower {
@@ -46,6 +51,7 @@ export interface Borrower {
   phone: string;
   area: string;
   collectionDay: WeekdayIndex;
+  routeOrder?: number | null;
   notes: string;
   createdAt: string;
   updatedAt: string;
@@ -153,8 +159,54 @@ export interface DashboardMetrics {
   allTimeCollected: number;
 }
 
+export type TrashEntityType = 'BORROWER' | 'LOAN' | 'TRANSACTION';
+
+export interface TrashItem {
+  id: string;
+  entityType: TrashEntityType;
+  entityId: string;
+  title: string;
+  subtitle: string;
+  amount: number;
+  payloadJson: string;
+  deletedAt: string;
+  expiresAt: string;
+}
+
+export type AuditAction = 'EDIT' | 'DELETE' | 'RESTORE';
+export type AuditEntityType = 'BORROWER' | 'LOAN' | 'TRANSACTION' | 'RESTORE';
+
+export interface AuditFieldChange {
+  field: string;
+  oldVal: string;
+  newVal: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  entityType: AuditEntityType;
+  entityId: string;
+  loanId: string | null;
+  borrowerId: string | null;
+  borrowerName: string;
+  action: AuditAction;
+  summary: string;
+  changes: AuditFieldChange[];
+  createdAt: string;
+}
+
+export interface RestoreSafetySnapshot {
+  id: string;
+  createdAt: string;
+  note: string;
+  borrowerCount: number;
+  loanCount: number;
+  transactionCount: number;
+}
+
 export interface BackupPayload {
   email?: string;
+  userName?: string;
   appVersion: string;
   schemaVersion: number;
   clientTimestamp: string;
@@ -164,5 +216,7 @@ export interface BackupPayload {
     borrowers: Borrower[];
     loans: Loan[];
     transactions: LoanTransaction[];
+    trashItems?: TrashItem[];
+    auditLogs?: AuditLogEntry[];
   };
 }

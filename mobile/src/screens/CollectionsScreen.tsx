@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
-import React, { useMemo, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useState } from 'react';
 import {
+  Alert,
   Modal,
   ScrollView,
   SectionList,
@@ -12,24 +13,37 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText as Text, AppTextInput as TextInput } from '../components/ScaledText';
 import { CollectionModal } from '../components/CollectionModal';
+import { DraggableRouteList } from '../components/DraggableRouteList';
 import { WeeklySummaryCards } from '../components/WeeklySummaryCards';
 import { WeekdayPickerModal } from '../components/WeekdayPickerModal';
 import { useApp } from '../context/AppContext';
 import { tFormat } from '../i18n';
 import { COLORS } from '../theme/colors';
-import { Borrower, Loan, LoanTransaction, WeekdayIndex } from '../types/domain';
+import {
+  Borrower,
+  CollectionsSortMode,
+  Loan,
+  LoanProgress,
+  LoanTransaction,
+  WeekdayIndex,
+} from '../types/domain';
 import {
   formatBorrowerDisplayName,
   formatCurrency,
   getWeekdayFromIso,
   getWeekdayName,
   isoToDmy,
+  toIsoDate,
 } from '../utils/format';
 import {
   computeLoanProgress,
   computeMonthlyLoanProgress,
   computeWeeklySummaryByDay,
 } from '../utils/loanMath';
+import {
+  computeTodaySequenceRouteOrder,
+  sortRouteItems,
+} from '../utils/routeOrder';
 
 type StatusFilter = 'ALL' | 'PENDING' | 'PAID' | 'EXTENDED';
 type RouteMode = 'WEEKLY' | 'MONTHLY';
@@ -62,18 +76,34 @@ function groupByGivenDate<T extends { loan: Loan; borrower?: Borrower }>(
 }
 
 export function CollectionsScreen() {
-  const { settings, t, borrowers, loans, transactions } = useApp();
+  const {
+    settings,
+    t,
+    borrowers,
+    loans,
+    transactions,
+    updateAppSettings,
+    saveRouteOrders,
+  } = useApp();
   const navigation = useNavigation<any>();
   const insets = useSafeAreaInsets();
   const todayDow = new Date().getDay() as WeekdayIndex;
+  const todayIso = toIsoDate();
+
+  const sortMode: CollectionsSortMode =
+    settings.collectionsSortMode === 'ROUTE_ORDER' ? 'ROUTE_ORDER' : 'GIVEN_DATE';
 
   const [routeMode, setRouteMode] = useState<RouteMode>('WEEKLY');
   const [selectedDay, setSelectedDay] = useState<WeekdayIndex | 'ALL'>(todayDow);
   const [dayPickerVisible, setDayPickerVisible] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
+  const [statusFilterModalVisible, setStatusFilterModalVisible] = useState(false);
   const [search, setSearch] = useState('');
   const [summaryVisible, setSummaryVisible] = useState(false);
   const [showSummaryCut, setShowSummaryCut] = useState(false);
+  const [editRouteMode, setEditRouteMode] = useState(false);
+  const [editingOrderIds, setEditingOrderIds] = useState<string[]>([]);
+  const [pushedToBottomIds, setPushedToBottomIds] = useState<string[]>([]);
   const [collectingTarget, setCollectingTarget] = useState<{
     loan: Loan;
     borrower: Borrower;
@@ -89,6 +119,21 @@ export function CollectionsScreen() {
     () => computeWeeklySummaryByDay(loans),
     [loans]
   );
+
+  useLayoutEffect(() => {
+    navigation.setOptions({
+      headerRight: () => (
+        <TouchableOpacity
+          style={styles.headerSummaryBtn}
+          onPress={() => setSummaryVisible(true)}
+          activeOpacity={0.75}
+        >
+          <Ionicons name="stats-chart-outline" size={16} color={COLORS.primary} />
+          <Text style={styles.headerSummaryText}>{t.collections.summaryBtn}</Text>
+        </TouchableOpacity>
+      ),
+    });
+  }, [navigation, t.collections.summaryBtn]);
 
   const txByLoan = useMemo(() => {
     const map = new Map<string, LoanTransaction[]>();
@@ -108,8 +153,7 @@ export function CollectionsScreen() {
     [loans]
   );
 
-  const items = useMemo(() => {
-    const q = search.trim().toLowerCase();
+  const dayWeeklyItems = useMemo(() => {
     return loans
       .filter((l) => l.status === 'ACTIVE' && l.loanType !== 'MONTHLY_INTEREST')
       .filter((l) => selectedDay === 'ALL' || l.collectionDay === selectedDay)
@@ -119,18 +163,23 @@ export function CollectionsScreen() {
         const progress = computeLoanProgress(loan, txs);
         return { loan, borrower, txs, progress };
       })
-      .filter((item) => {
-        if (!item.borrower) return false;
-        if (q) {
-          const hay = `${item.borrower.name} ${item.borrower.secondName} ${item.borrower.notes}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        if (statusFilter === 'PENDING') return item.progress.thisWeekStatus === 'PENDING';
-        if (statusFilter === 'PAID') return item.progress.thisWeekStatus === 'PAID';
-        if (statusFilter === 'EXTENDED') return item.progress.isExtendedPastTarget;
-        return true;
-      });
-  }, [loans, selectedDay, search, statusFilter, borrowerMap, txByLoan]);
+      .filter((item) => Boolean(item.borrower));
+  }, [loans, selectedDay, borrowerMap, txByLoan]);
+
+  const items = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return dayWeeklyItems.filter((item) => {
+      if (!item.borrower) return false;
+      if (q) {
+        const hay = `${item.borrower.name} ${item.borrower.secondName} ${item.borrower.notes}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (statusFilter === 'PENDING') return item.progress.thisWeekStatus === 'PENDING';
+      if (statusFilter === 'PAID') return item.progress.thisWeekStatus === 'PAID';
+      if (statusFilter === 'EXTENDED') return item.progress.isExtendedPastTarget;
+      return true;
+    });
+  }, [dayWeeklyItems, search, statusFilter]);
 
   const monthlyItems = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -150,10 +199,302 @@ export function CollectionsScreen() {
   }, [activeMonthlyLoans, search, borrowerMap, txByLoan]);
 
   const weeklySections = useMemo(() => groupByGivenDate(items), [items]);
+  const allDayRouteResult = useMemo(
+    () => sortRouteItems(dayWeeklyItems, loans, transactions),
+    [dayWeeklyItems, loans, transactions]
+  );
+  const filteredRouteResult = useMemo(
+    () => sortRouteItems(items, loans, transactions, pushedToBottomIds),
+    [items, loans, transactions, pushedToBottomIds]
+  );
+  const pushedToBottomSet = useMemo(
+    () => new Set(pushedToBottomIds),
+    [pushedToBottomIds]
+  );
+  const activePushedCount = useMemo(() => {
+    const seen = new Set<string>();
+    for (const item of filteredRouteResult.pending) {
+      if (item.borrower && pushedToBottomSet.has(item.borrower.id)) {
+        seen.add(item.borrower.id);
+      }
+    }
+    return seen.size;
+  }, [filteredRouteResult.pending, pushedToBottomSet]);
+  const routeSections = useMemo(() => {
+    const sections: {
+      kind: 'PENDING' | 'PAID';
+      title: string;
+      data: typeof items;
+    }[] = [];
+    if (filteredRouteResult.pending.length > 0) {
+      sections.push({
+        kind: 'PENDING',
+        title: t.collections.routePendingSection,
+        data: filteredRouteResult.pending,
+      });
+    }
+    if (filteredRouteResult.paid.length > 0) {
+      sections.push({
+        kind: 'PAID',
+        title: t.collections.routePaidSection,
+        data: filteredRouteResult.paid,
+      });
+    }
+    return sections;
+  }, [
+    filteredRouteResult,
+    t.collections.routePendingSection,
+    t.collections.routePaidSection,
+  ]);
+
+  const weeklyLoanIdsInDay = useMemo(
+    () => new Set(dayWeeklyItems.map((i) => i.loan.id)),
+    [dayWeeklyItems]
+  );
+  const hasTodayWeeklyPayments = useMemo(
+    () =>
+      transactions.some(
+        (tx) =>
+          tx.txDate === todayIso &&
+          tx.type === 'PAYMENT' &&
+          tx.amount > 0 &&
+          weeklyLoanIdsInDay.has(tx.loanId)
+      ),
+    [transactions, todayIso, weeklyLoanIdsInDay]
+  );
+
+  const dayLoanSummaryByBorrower = useMemo(() => {
+    const map = new Map<string, { count: number; totalWeekly: number }>();
+    for (const item of dayWeeklyItems) {
+      if (!item.borrower) continue;
+      const cur = map.get(item.borrower.id) || { count: 0, totalWeekly: 0 };
+      cur.count += 1;
+      cur.totalWeekly += item.loan.weeklyInstallment;
+      map.set(item.borrower.id, cur);
+    }
+    return map;
+  }, [dayWeeklyItems]);
+
   const monthlySections = useMemo(
     () => groupByGivenDate(monthlyItems),
     [monthlyItems]
   );
+
+  const handleSelectSortMode = (mode: CollectionsSortMode) => {
+    setEditRouteMode(false);
+    void updateAppSettings({ collectionsSortMode: mode });
+  };
+
+  const handleStartEditRoute = () => {
+    setEditingOrderIds(allDayRouteResult.orderedBorrowers.map((b) => b.id));
+    setEditRouteMode(true);
+  };
+
+  const handlePushToBottom = (borrowerId: string) => {
+    setPushedToBottomIds((prev) => [
+      ...prev.filter((id) => id !== borrowerId),
+      borrowerId,
+    ]);
+  };
+
+  const handleResetPushed = () => {
+    setPushedToBottomIds([]);
+  };
+
+  const handleSaveEditRoute = async () => {
+    await saveRouteOrders(editingOrderIds);
+    setEditRouteMode(false);
+    Alert.alert(t.common.success, t.collections.routeSavedMsg);
+  };
+
+  const handleSaveTodaySequence = async () => {
+    const orderedIds = computeTodaySequenceRouteOrder(
+      allDayRouteResult.orderedBorrowers.map((b) => b.id),
+      todayIso,
+      transactions,
+      weeklyLoanIdsInDay
+    );
+    await saveRouteOrders(orderedIds);
+    Alert.alert(t.common.success, t.collections.routeSavedMsg);
+  };
+
+  const renderWeeklyLoanCard = (
+    item: {
+      loan: Loan;
+      borrower?: Borrower;
+      txs: LoanTransaction[];
+      progress: LoanProgress;
+    },
+    rankBadge?: number,
+    showGivenDateSub = false
+  ) => {
+    const { loan, borrower, txs, progress } = item;
+    if (!borrower) return null;
+
+    const metaParts: string[] = [];
+    if (selectedDay === 'ALL') {
+      metaParts.push(getWeekdayName(loan.collectionDay, settings.language, true));
+    }
+    if (showGivenDateSub && loan.startDate) {
+      metaParts.push(
+        tFormat(t.collections.givenDateSection, {
+          date: isoToDmy(loan.startDate, '/'),
+        })
+      );
+    }
+
+    return (
+      <TouchableOpacity
+        style={[
+          styles.card,
+          progress.thisWeekStatus === 'PAID' &&
+            sortMode === 'ROUTE_ORDER' &&
+            styles.cardPaidMuted,
+        ]}
+        onPress={() => navigation.navigate('LoanDetail', { loanId: loan.id })}
+      >
+        <View style={styles.cardTop}>
+          {rankBadge !== undefined && (
+            <View
+              style={[
+                styles.routeRankBadge,
+                progress.thisWeekStatus === 'PAID' && styles.routeRankBadgePaid,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.routeRankText,
+                  progress.thisWeekStatus === 'PAID' && styles.routeRankTextPaid,
+                ]}
+              >
+                #{rankBadge}
+              </Text>
+            </View>
+          )}
+          <View style={{ flex: 1 }}>
+            <Text style={styles.borrowerName}>
+              {formatBorrowerDisplayName(borrower)}
+            </Text>
+            {metaParts.length > 0 && (
+              <Text style={styles.borrowerMeta}>{metaParts.join(' · ')}</Text>
+            )}
+          </View>
+
+          <TouchableOpacity
+            style={styles.collectBtn}
+            onPress={() => setCollectingTarget({ loan, borrower, txs })}
+          >
+            <Text style={styles.collectBtnText}>{t.collections.collectBtn}</Text>
+          </TouchableOpacity>
+        </View>
+
+        <View style={styles.metricsRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.metricLabel}>{t.collections.remaining}</Text>
+            <Text
+              style={styles.metricValue}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.78}
+            >
+              {formatCurrency(progress.remainingBalance, settings.currencySymbol)}
+            </Text>
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.metricLabel}>{t.collections.guidePerWeek}</Text>
+            <Text
+              style={styles.metricValueSub}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.78}
+            >
+              {formatCurrency(loan.weeklyInstallment, settings.currencySymbol)}
+            </Text>
+          </View>
+          <View style={{ flex: 1, alignItems: 'flex-end' }}>
+            <Text
+              style={styles.metricLabel}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.78}
+            >
+              {progress.isExtendedPastTarget
+                ? tFormat(t.collections.extendedBadge, {
+                    elapsed: progress.weeksElapsed,
+                    target: loan.targetWeeks,
+                  })
+                : tFormat(t.collections.weekProgress, {
+                    elapsed: progress.weeksElapsed,
+                    target: loan.targetWeeks,
+                  })}
+            </Text>
+            {progress.overdueAmount > 0 && (
+              <Text
+                style={[styles.paceText, { color: COLORS.warning }]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.78}
+              >
+                {tFormat(t.collections.behindPace, {
+                  amount: formatCurrency(
+                    progress.overdueAmount,
+                    settings.currencySymbol
+                  ),
+                })}
+              </Text>
+            )}
+          </View>
+        </View>
+
+        {progress.thisWeekStatus === 'PAID' && (
+          <View style={[styles.badge, { backgroundColor: COLORS.successLight }]}>
+            <Text style={[styles.badgeText, { color: COLORS.success }]}>
+              ✓ {t.collections.paidBadge}:{' '}
+              {formatCurrency(progress.thisWeekPaidAmount, settings.currencySymbol)}
+            </Text>
+          </View>
+        )}
+
+        {sortMode === 'ROUTE_ORDER' &&
+          progress.thisWeekStatus !== 'PAID' &&
+          (pushedToBottomSet.has(borrower.id) ||
+            filteredRouteResult.pending.length > 1) && (
+            <View style={styles.cardBottomActions}>
+              {pushedToBottomSet.has(borrower.id) ? (
+                <View style={styles.pushedLaterTag}>
+                  <Ionicons name="time-outline" size={12} color={COLORS.warning} />
+                  <Text style={styles.pushedLaterText}>
+                    {t.collections.pushedToBottomBadge}
+                  </Text>
+                </View>
+              ) : (
+                <View />
+              )}
+
+              {filteredRouteResult.pending.length > 1 && (
+                <TouchableOpacity
+                  style={styles.pushBottomBtn}
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    handlePushToBottom(borrower.id);
+                  }}
+                  activeOpacity={0.75}
+                >
+                  <Ionicons
+                    name="arrow-down-outline"
+                    size={13}
+                    color={COLORS.primary}
+                  />
+                  <Text style={styles.pushBottomText}>
+                    {t.collections.pushToBottomBtn}
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
+      </TouchableOpacity>
+    );
+  };
 
   const renderDateSectionHeader = (startDate: string, count: number) => {
     const showWeekday = routeMode === 'MONTHLY' || selectedDay === 'ALL';
@@ -179,12 +520,26 @@ export function CollectionsScreen() {
     );
   };
 
-  const filterChips: { key: StatusFilter; label: string }[] = [
-    { key: 'ALL', label: t.collections.filterAll },
-    { key: 'PENDING', label: t.collections.filterPending },
-    { key: 'PAID', label: t.collections.filterPaid },
-    { key: 'EXTENDED', label: t.collections.filterExtended },
-  ];
+  const filterChips: { key: StatusFilter; label: string; count: number }[] = useMemo(() => {
+    let pendingCount = 0;
+    let paidCount = 0;
+    let extendedCount = 0;
+    for (const item of dayWeeklyItems) {
+      if (item.progress.thisWeekStatus === 'PENDING') pendingCount += 1;
+      if (item.progress.thisWeekStatus === 'PAID') paidCount += 1;
+      if (item.progress.isExtendedPastTarget) extendedCount += 1;
+    }
+    return [
+      { key: 'ALL', label: t.collections.filterAll, count: dayWeeklyItems.length },
+      { key: 'PENDING', label: t.collections.filterPending, count: pendingCount },
+      { key: 'PAID', label: t.collections.filterPaid, count: paidCount },
+      { key: 'EXTENDED', label: t.collections.filterExtended, count: extendedCount },
+    ];
+  }, [dayWeeklyItems, t.collections]);
+
+  const activeFilterLabel =
+    filterChips.find((chip) => chip.key === statusFilter)?.label ||
+    t.collections.filterAll;
 
   return (
     <View style={styles.container}>
@@ -215,7 +570,10 @@ export function CollectionsScreen() {
                 styles.routeModeBtn,
                 routeMode === 'MONTHLY' && styles.routeModeBtnActive,
               ]}
-              onPress={() => setRouteMode('MONTHLY')}
+              onPress={() => {
+                setEditRouteMode(false);
+                setRouteMode('MONTHLY');
+              }}
             >
               <Text
                 style={[
@@ -257,43 +615,169 @@ export function CollectionsScreen() {
           )}
         </View>
 
-        <View style={styles.searchRow}>
-          <TextInput
-            style={[styles.searchInput, { flex: 1, marginBottom: 0 }]}
-            value={search}
-            onChangeText={setSearch}
-            placeholder={t.collections.searchPlaceholder}
-            placeholderTextColor={COLORS.textMuted}
-          />
-          {routeMode === 'WEEKLY' && (
-            <TouchableOpacity
-              style={styles.summaryBtn}
-              onPress={() => setSummaryVisible(true)}
-              activeOpacity={0.75}
-            >
-              <Ionicons name="stats-chart-outline" size={15} color={COLORS.primary} />
-              <Text style={styles.summaryBtnText}>{t.collections.summaryBtn}</Text>
-            </TouchableOpacity>
-          )}
-        </View>
+        <TextInput
+          style={[styles.searchInput, routeMode === 'MONTHLY' && { marginBottom: 0 }]}
+          value={search}
+          onChangeText={setSearch}
+          placeholder={t.collections.searchPlaceholder}
+          placeholderTextColor={COLORS.textMuted}
+        />
 
         {routeMode === 'WEEKLY' && (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterStrip}>
-            {filterChips.map((chip) => {
-              const active = statusFilter === chip.key;
-              return (
+          <>
+            <View style={styles.filterSortRow}>
+              <TouchableOpacity
+                style={[
+                  styles.statusDropdownBtn,
+                  statusFilter !== 'ALL' && styles.statusDropdownBtnActive,
+                ]}
+                onPress={() => setStatusFilterModalVisible(true)}
+                activeOpacity={0.75}
+              >
+                <View style={styles.statusDropdownLeft}>
+                  <Ionicons
+                    name="funnel-outline"
+                    size={13}
+                    color={statusFilter !== 'ALL' ? COLORS.primary : COLORS.textSecondary}
+                  />
+                  <Text
+                    style={[
+                      styles.statusDropdownText,
+                      statusFilter !== 'ALL' && styles.statusDropdownTextActive,
+                    ]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.72}
+                  >
+                    {activeFilterLabel}
+                  </Text>
+                </View>
+                <Ionicons
+                  name="chevron-down"
+                  size={14}
+                  color={statusFilter !== 'ALL' ? COLORS.primary : COLORS.textSecondary}
+                />
+              </TouchableOpacity>
+
+              <View style={styles.sortTogglePill}>
                 <TouchableOpacity
-                  key={chip.key}
-                  style={[styles.filterChip, active && styles.filterChipActive]}
-                  onPress={() => setStatusFilter(chip.key)}
+                  style={[
+                    styles.sortToggleBtn,
+                    sortMode === 'GIVEN_DATE' && styles.sortToggleBtnActive,
+                  ]}
+                  onPress={() => handleSelectSortMode('GIVEN_DATE')}
                 >
-                  <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
-                    {chip.label}
+                  <Ionicons
+                    name="calendar-outline"
+                    size={12}
+                    color={
+                      sortMode === 'GIVEN_DATE' ? COLORS.white : COLORS.textSecondary
+                    }
+                  />
+                  <Text
+                    style={[
+                      styles.sortToggleText,
+                      sortMode === 'GIVEN_DATE' && styles.sortToggleTextActive,
+                    ]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.74}
+                  >
+                    {t.collections.sortByGivenDate}
                   </Text>
                 </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
+
+                <TouchableOpacity
+                  style={[
+                    styles.sortToggleBtn,
+                    sortMode === 'ROUTE_ORDER' && styles.sortToggleBtnActive,
+                  ]}
+                  onPress={() => handleSelectSortMode('ROUTE_ORDER')}
+                >
+                  <Ionicons
+                    name="swap-vertical-outline"
+                    size={12}
+                    color={
+                      sortMode === 'ROUTE_ORDER' ? COLORS.white : COLORS.textSecondary
+                    }
+                  />
+                  <Text
+                    style={[
+                      styles.sortToggleText,
+                      sortMode === 'ROUTE_ORDER' && styles.sortToggleTextActive,
+                    ]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.74}
+                  >
+                    {t.collections.sortByRouteOrder}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {sortMode === 'ROUTE_ORDER' &&
+              (editRouteMode ||
+                hasTodayWeeklyPayments ||
+                allDayRouteResult.orderedBorrowers.length > 1) && (
+                <View style={styles.routeActionsBar}>
+                  {editRouteMode ? (
+                    <>
+                      <TouchableOpacity
+                        style={styles.routeActionSecondaryBtn}
+                        onPress={() => setEditRouteMode(false)}
+                      >
+                        <Text style={styles.routeActionSecondaryText}>
+                          {t.common.cancel}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.routeActionPrimaryBtn}
+                        onPress={handleSaveEditRoute}
+                      >
+                        <Ionicons name="checkmark" size={13} color={COLORS.white} />
+                        <Text style={styles.routeActionPrimaryText}>
+                          {t.collections.saveRouteBtn}
+                        </Text>
+                      </TouchableOpacity>
+                    </>
+                  ) : (
+                    <>
+                      {hasTodayWeeklyPayments && (
+                        <TouchableOpacity
+                          style={styles.routeActionSecondaryBtn}
+                          onPress={handleSaveTodaySequence}
+                        >
+                          <Ionicons
+                            name="bookmark-outline"
+                            size={12}
+                            color={COLORS.primary}
+                          />
+                          <Text style={styles.routeActionSecondaryText}>
+                            {t.collections.saveTodayOrderBtn}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                      {allDayRouteResult.orderedBorrowers.length > 1 && (
+                        <TouchableOpacity
+                          style={styles.routeActionSecondaryBtn}
+                          onPress={handleStartEditRoute}
+                        >
+                          <Ionicons
+                            name="reorder-three-outline"
+                            size={14}
+                            color={COLORS.primary}
+                          />
+                          <Text style={styles.routeActionSecondaryText}>
+                            {t.collections.editRouteBtn}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                    </>
+                  )}
+                </View>
+              )}
+          </>
         )}
       </View>
 
@@ -420,6 +904,103 @@ export function CollectionsScreen() {
             );
           }}
         />
+      ) : sortMode === 'ROUTE_ORDER' && editRouteMode ? (
+        <DraggableRouteList
+          orderedIds={editingOrderIds}
+          headerHint={t.collections.routeEditHint}
+          onChangeOrder={setEditingOrderIds}
+          getRowInfo={(borrowerId) => {
+            const borrower = borrowerMap.get(borrowerId);
+            if (!borrower) return null;
+            const summaryInfo = dayLoanSummaryByBorrower.get(borrowerId);
+            const parts: string[] = [];
+            if (selectedDay === 'ALL') {
+              parts.push(
+                getWeekdayName(borrower.collectionDay, settings.language, true)
+              );
+            }
+            if (summaryInfo) {
+              parts.push(
+                `${tFormat(t.collections.summaryLoansCount, { count: summaryInfo.count })} · ${formatCurrency(summaryInfo.totalWeekly, settings.currencySymbol)}`
+              );
+            }
+            return {
+              name: formatBorrowerDisplayName(borrower),
+              meta: parts.join(' · '),
+            };
+          }}
+        />
+      ) : sortMode === 'ROUTE_ORDER' ? (
+        <SectionList
+          sections={routeSections}
+          keyExtractor={(item) => item.loan.id}
+          stickySectionHeadersEnabled={false}
+          contentContainerStyle={styles.listContent}
+          ListEmptyComponent={
+            <View style={styles.emptyBox}>
+              <Text style={styles.emptyText}>{t.collections.emptyRoute}</Text>
+            </View>
+          }
+          renderSectionHeader={({ section }) => (
+            <View style={styles.dateSectionHeader}>
+              <View style={styles.dateSectionLeft}>
+                <Ionicons
+                  name={
+                    section.kind === 'PAID'
+                      ? 'checkmark-circle-outline'
+                      : 'navigate-outline'
+                  }
+                  size={15}
+                  color={section.kind === 'PAID' ? COLORS.success : COLORS.primary}
+                />
+                <Text
+                  style={[
+                    styles.dateSectionText,
+                    {
+                      color:
+                        section.kind === 'PAID' ? COLORS.success : COLORS.primary,
+                    },
+                  ]}
+                >
+                  {section.title}
+                </Text>
+              </View>
+              <View style={styles.sectionHeaderRight}>
+                {section.kind === 'PENDING' && activePushedCount > 0 && (
+                  <TouchableOpacity
+                    style={styles.resetPushedBtn}
+                    onPress={handleResetPushed}
+                  >
+                    <Ionicons
+                      name="refresh-outline"
+                      size={12}
+                      color={COLORS.warning}
+                    />
+                    <Text style={styles.resetPushedText}>
+                      {tFormat(t.collections.resetPushedBtn, {
+                        count: activePushedCount,
+                      })}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                <View style={styles.dateSectionCountPill}>
+                  <Text style={styles.dateSectionCountText}>
+                    {section.data.length}
+                  </Text>
+                </View>
+              </View>
+            </View>
+          )}
+          renderItem={({ item }) =>
+            renderWeeklyLoanCard(
+              item,
+              item.borrower
+                ? allDayRouteResult.rankByBorrowerId.get(item.borrower.id)
+                : undefined,
+              true
+            )
+          }
+        />
       ) : (
         <SectionList
           sections={weeklySections}
@@ -434,86 +1015,7 @@ export function CollectionsScreen() {
           renderSectionHeader={({ section }) =>
             renderDateSectionHeader(section.startDate, section.data.length)
           }
-          renderItem={({ item }) => {
-            const { loan, borrower, txs, progress } = item;
-            if (!borrower) return null;
-
-            return (
-              <TouchableOpacity
-                style={styles.card}
-                onPress={() => navigation.navigate('LoanDetail', { loanId: loan.id })}
-              >
-                <View style={styles.cardTop}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.borrowerName}>
-                      {formatBorrowerDisplayName(borrower)}
-                    </Text>
-                    {selectedDay === 'ALL' && (
-                      <Text style={styles.borrowerMeta}>
-                        {getWeekdayName(loan.collectionDay, settings.language, true)}
-                      </Text>
-                    )}
-                  </View>
-
-                  <TouchableOpacity
-                    style={styles.collectBtn}
-                    onPress={() =>
-                      setCollectingTarget({ loan, borrower, txs })
-                    }
-                  >
-                    <Text style={styles.collectBtnText}>{t.collections.collectBtn}</Text>
-                  </TouchableOpacity>
-                </View>
-
-                <View style={styles.metricsRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.metricLabel}>{t.collections.remaining}</Text>
-                    <Text style={styles.metricValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>
-                      {formatCurrency(progress.remainingBalance, settings.currencySymbol)}
-                    </Text>
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.metricLabel}>{t.collections.guidePerWeek}</Text>
-                    <Text style={styles.metricValueSub} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>
-                      {formatCurrency(loan.weeklyInstallment, settings.currencySymbol)}
-                    </Text>
-                  </View>
-                  <View style={{ flex: 1, alignItems: 'flex-end' }}>
-                    <Text style={styles.metricLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>
-                      {progress.isExtendedPastTarget
-                        ? tFormat(t.collections.extendedBadge, {
-                            elapsed: progress.weeksElapsed,
-                            target: loan.targetWeeks,
-                          })
-                        : tFormat(t.collections.weekProgress, {
-                            elapsed: progress.weeksElapsed,
-                            target: loan.targetWeeks,
-                          })}
-                    </Text>
-                    {progress.overdueAmount > 0 && (
-                      <Text style={[styles.paceText, { color: COLORS.warning }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>
-                        {tFormat(t.collections.behindPace, {
-                          amount: formatCurrency(
-                            progress.overdueAmount,
-                            settings.currencySymbol
-                          ),
-                        })}
-                      </Text>
-                    )}
-                  </View>
-                </View>
-
-                {progress.thisWeekStatus === 'PAID' && (
-                  <View style={[styles.badge, { backgroundColor: COLORS.successLight }]}>
-                    <Text style={[styles.badgeText, { color: COLORS.success }]}>
-                      ✓ {t.collections.paidBadge}:{' '}
-                      {formatCurrency(progress.thisWeekPaidAmount, settings.currencySymbol)}
-                    </Text>
-                  </View>
-                )}
-              </TouchableOpacity>
-            );
-          }}
+          renderItem={({ item }) => renderWeeklyLoanCard(item)}
         />
       )}
 
@@ -531,9 +1033,94 @@ export function CollectionsScreen() {
         selectedDay={selectedDay}
         todayIndex={todayDow}
         title={t.borrowers.selectDayTitle}
-        onSelect={setSelectedDay}
+        onSelect={(day) => {
+          setEditRouteMode(false);
+          setPushedToBottomIds([]);
+          setSelectedDay(day);
+        }}
         onClose={() => setDayPickerVisible(false)}
       />
+
+      <Modal
+        visible={statusFilterModalVisible}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setStatusFilterModalVisible(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <TouchableOpacity
+            style={styles.modalBackdropTouch}
+            activeOpacity={1}
+            onPress={() => setStatusFilterModalVisible(false)}
+          />
+          <View
+            style={[
+              styles.modalSheet,
+              { paddingBottom: Math.max(24, insets.bottom + 12) },
+            ]}
+          >
+            <View style={styles.modalHandle} />
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>{t.collections.filterModalTitle}</Text>
+              <TouchableOpacity
+                onPress={() => setStatusFilterModalVisible(false)}
+                hitSlop={8}
+              >
+                <Text style={styles.modalCloseText}>{t.common.close}</Text>
+              </TouchableOpacity>
+            </View>
+            {filterChips.map((chip) => {
+              const selected = statusFilter === chip.key;
+              return (
+                <TouchableOpacity
+                  key={chip.key}
+                  style={[
+                    styles.filterOptionRow,
+                    selected && styles.filterOptionRowActive,
+                  ]}
+                  onPress={() => {
+                    setStatusFilter(chip.key);
+                    setStatusFilterModalVisible(false);
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.filterOptionText,
+                      selected && styles.filterOptionTextActive,
+                    ]}
+                  >
+                    {chip.label}
+                  </Text>
+                  <View style={styles.filterOptionRight}>
+                    <View
+                      style={[
+                        styles.filterOptionCountPill,
+                        selected && styles.filterOptionCountPillActive,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.filterOptionCountText,
+                          selected && styles.filterOptionCountTextActive,
+                        ]}
+                      >
+                        {chip.count}
+                      </Text>
+                    </View>
+                    {selected && (
+                      <Ionicons
+                        name="checkmark-circle"
+                        size={18}
+                        color={COLORS.primary}
+                      />
+                    )}
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+      </Modal>
 
       <Modal
         visible={summaryVisible}
@@ -663,26 +1250,21 @@ const styles = StyleSheet.create({
     color: COLORS.textPrimary,
     flexShrink: 1,
   },
-  searchRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 8,
-  },
-  summaryBtn: {
+  headerSummaryBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 11,
-    paddingVertical: 9,
-    borderRadius: 10,
     backgroundColor: COLORS.primaryLight,
     borderWidth: 1,
     borderColor: COLORS.primary,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 9,
+    marginRight: 14,
   },
-  summaryBtnText: {
+  headerSummaryText: {
     fontSize: 12.5,
-    fontWeight: '700',
+    fontWeight: '800',
     color: COLORS.primary,
   },
   searchInput: {
@@ -696,28 +1278,247 @@ const styles = StyleSheet.create({
     color: COLORS.textPrimary,
     marginBottom: 8,
   },
-  filterStrip: {
-    marginBottom: 2,
+  filterSortRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
   },
-  filterChip: {
-    paddingVertical: 5,
-    paddingHorizontal: 10,
-    borderRadius: 14,
+  statusDropdownBtn: {
+    flex: 1,
+    minWidth: 92,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: COLORS.bg,
     borderWidth: 1,
     borderColor: COLORS.border,
-    marginRight: 6,
+    borderRadius: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 6.5,
   },
-  filterChipActive: {
-    backgroundColor: COLORS.accentLight,
-    borderColor: COLORS.accent,
+  statusDropdownBtnActive: {
+    backgroundColor: COLORS.primaryLight,
+    borderColor: COLORS.primary,
   },
-  filterChipText: {
+  statusDropdownLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    flex: 1,
+    marginRight: 3,
+  },
+  statusDropdownText: {
     fontSize: 12,
-    color: COLORS.textSecondary,
-    fontWeight: '600',
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+    flexShrink: 1,
   },
-  filterChipTextActive: {
-    color: COLORS.accent,
+  statusDropdownTextActive: {
+    color: COLORS.primary,
+  },
+  sortTogglePill: {
+    flexDirection: 'row',
+    flexShrink: 1,
+    maxWidth: '66%',
+    backgroundColor: COLORS.surfaceMuted,
+    borderRadius: 10,
+    padding: 2,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  sortToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 1,
+    gap: 3,
+    paddingVertical: 5.5,
+    paddingHorizontal: 7,
+    borderRadius: 8,
+  },
+  sortToggleBtnActive: {
+    backgroundColor: COLORS.primary,
+  },
+  sortToggleText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+    flexShrink: 1,
+  },
+  sortToggleTextActive: {
+    color: COLORS.white,
+  },
+  routeActionsBar: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 6,
+    marginTop: 7,
+  },
+  filterOptionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.bg,
+    marginBottom: 8,
+  },
+  filterOptionRowActive: {
+    borderColor: COLORS.primary,
+    backgroundColor: COLORS.primaryLight,
+  },
+  filterOptionText: {
+    fontSize: 14.5,
+    fontWeight: '600',
+    color: COLORS.textPrimary,
+    flex: 1,
+    marginRight: 8,
+  },
+  filterOptionTextActive: {
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  filterOptionRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  filterOptionCountPill: {
+    backgroundColor: COLORS.surfaceMuted,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 8,
+  },
+  filterOptionCountPillActive: {
+    backgroundColor: COLORS.white,
+  },
+  filterOptionCountText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+  },
+  filterOptionCountTextActive: {
+    color: COLORS.primary,
+  },
+  routeActionSecondaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+  },
+  routeActionSecondaryText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  routeActionPrimaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: COLORS.primary,
+  },
+  routeActionPrimaryText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: COLORS.white,
+  },
+  routeRankBadge: {
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+    borderRadius: 8,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    marginRight: 8,
+    alignSelf: 'center',
+  },
+  routeRankBadgePaid: {
+    backgroundColor: COLORS.successLight,
+    borderColor: COLORS.success,
+  },
+  routeRankText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: COLORS.primary,
+  },
+  routeRankTextPaid: {
+    color: COLORS.success,
+  },
+  cardPaidMuted: {
+    opacity: 0.85,
+  },
+  cardBottomActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 10,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+    gap: 8,
+  },
+  pushedLaterTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: COLORS.warningLight,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+  pushedLaterText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.warning,
+  },
+  pushBottomBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+  },
+  pushBottomText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  sectionHeaderRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  resetPushedBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: COLORS.warningLight,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  resetPushedText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.warning,
   },
   listContent: {
     padding: 14,

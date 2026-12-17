@@ -153,6 +153,7 @@ test('Google OAuth login, bearer protection, snapshot isolation, Tamil UTF-8, an
   });
   assert.equal(authRes.status, 200);
   assert.equal(authRes.json.user.email, 'owner@gmail.com');
+  assert.equal(authRes.json.user.name, 'Owner');
   const ownerToken = authRes.json.token;
 
   const otherAuthRes = await invokeApp(app, {
@@ -182,6 +183,7 @@ test('Google OAuth login, bearer protection, snapshot isolation, Tamil UTF-8, an
 
   const payload = {
     email: 'spoofed-someone-else@gmail.com', // server must bind to verified Google token email
+    userName: 'Spoofed Name', // server must prefer verified Google token name
     appVersion: '1.0.0',
     clientTimestamp: '2026-12-01T14:00:00.000Z',
     note: 'ஞாயிறு வசூல் backup',
@@ -230,6 +232,7 @@ test('Google OAuth login, bearer protection, snapshot isolation, Tamil UTF-8, an
 
   assert.equal(postRes.status, 201);
   assert.equal(postRes.json.snapshot.email, 'owner@gmail.com');
+  assert.equal(postRes.json.snapshot.userName, 'Owner');
   assert.equal(postRes.json.snapshot.stats.borrowerCount, 1);
   assert.equal(postRes.json.snapshot.stats.activeLoanCount, 2);
   assert.equal(postRes.json.snapshot.stats.totalOutstanding, 70000);
@@ -240,6 +243,7 @@ test('Google OAuth login, bearer protection, snapshot isolation, Tamil UTF-8, an
     headers: { authorization: `Bearer ${ownerToken}` },
   });
   assert.equal(latestRes.status, 200);
+  assert.equal(latestRes.json.snapshot.userName, 'Owner');
   assert.equal(latestRes.json.snapshot.data.borrowers[0].name, 'ரவி குமார்');
   assert.equal(latestRes.json.snapshot.data.loans.length, 3);
 
@@ -251,6 +255,7 @@ test('Google OAuth login, bearer protection, snapshot isolation, Tamil UTF-8, an
   assert.equal(histRes.status, 200);
   assert.equal(histRes.json.history.length, 1);
   assert.equal(histRes.json.history[0].email, 'owner@gmail.com');
+  assert.equal(histRes.json.history[0].userName, 'Owner');
 
   // Another Google user cannot fetch owner's snapshot even knowing its ID
   const crossUserRes = await invokeApp(app, {
