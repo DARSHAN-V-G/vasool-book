@@ -1,7 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   Modal,
   StyleSheet,
@@ -10,7 +9,11 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useApp } from '../context/AppContext';
-import { exportBackupPdfReport } from '../services/pdfBackupService';
+import { tFormat } from '../i18n';
+import {
+  exportBackupPdfReport,
+  PdfExportMode,
+} from '../services/pdfBackupService';
 import { COLORS } from '../theme/colors';
 import { getPeriodWindow } from '../utils/analyticsMath';
 import {
@@ -36,8 +39,11 @@ export function PdfExportModal({ visible, onClose }: Props) {
   const [granularity, setGranularity] = useState<PdfReportGranularity>('ALL');
   const [offset, setOffset] = useState(0);
   const [calendarVisible, setCalendarVisible] = useState(false);
-  const [exporting, setExporting] = useState(false);
+  const [exportingMode, setExportingMode] = useState<PdfExportMode | null>(null);
+  const [progressPct, setProgressPct] = useState(0);
+  const [progressStage, setProgressStage] = useState('');
 
+  const exporting = exportingMode !== null;
   const todayIso = toIsoDate();
 
   useEffect(() => {
@@ -45,7 +51,9 @@ export function PdfExportModal({ visible, onClose }: Props) {
       setGranularity('ALL');
       setOffset(0);
       setCalendarVisible(false);
-      setExporting(false);
+      setExportingMode(null);
+      setProgressPct(0);
+      setProgressStage('');
     }
   }, [visible]);
 
@@ -84,24 +92,47 @@ export function PdfExportModal({ visible, onClose }: Props) {
     return `${selectedWindow.label} (${isoToDmy(selectedWindow.startIso, '/')} – ${isoToDmy(selectedWindow.endIso, '/')})`;
   }, [granularity, selectedWindow, t.analytics.granularityAll]);
 
-  const handleDownloadPdf = async () => {
-    setExporting(true);
+  const runPdfAction = async (mode: PdfExportMode) => {
+    setExportingMode(mode);
+    setProgressPct(0);
+    setProgressStage(t.settings.pdfProgressLoadingData);
     try {
-      await exportBackupPdfReport(
+      const result = await exportBackupPdfReport(
         authSession?.email || settings.backupEmail,
         { granularity, window: selectedWindow },
-        authSession?.name
+        authSession?.name,
+        {
+          mode,
+          onProgress: ({ percent, stageLabel }) => {
+            setProgressPct(percent);
+            setProgressStage(stageLabel);
+          },
+        }
       );
+
+      if (result.cancelled) {
+        return;
+      }
+
       if (granularity === 'ALL') {
         await updateAppSettings({
           lastAllTimePdfAt: new Date().toISOString(),
         });
       }
+
+      if (mode === 'DOWNLOAD') {
+        Alert.alert(
+          t.common.success,
+          tFormat(t.settings.pdfSavedSuccess, { fileName: result.fileName })
+        );
+      }
       onClose();
     } catch (err) {
       Alert.alert(t.common.error, (err as Error).message);
     } finally {
-      setExporting(false);
+      setExportingMode(null);
+      setProgressPct(0);
+      setProgressStage('');
     }
   };
 
@@ -214,20 +245,58 @@ export function PdfExportModal({ visible, onClose }: Props) {
               </View>
             )}
 
-            <TouchableOpacity
-              style={[styles.exportBtn, exporting && styles.exportBtnDisabled]}
-              onPress={handleDownloadPdf}
-              disabled={exporting}
-            >
-              {exporting ? (
-                <ActivityIndicator size="small" color={COLORS.white} />
-              ) : (
-                <Ionicons name="download-outline" size={18} color={COLORS.white} />
-              )}
-              <Text style={styles.exportBtnText}>
-                {t.settings.pdfExportNowBtn}
-              </Text>
-            </TouchableOpacity>
+            {exporting && (
+              <View style={styles.progressBox}>
+                <View style={styles.progressHeaderRow}>
+                  <Text style={styles.progressStageText} numberOfLines={1}>
+                    {progressStage}
+                  </Text>
+                  <Text style={styles.progressPctText}>{progressPct}%</Text>
+                </View>
+                <View style={styles.progressTrack}>
+                  <View
+                    style={[
+                      styles.progressFill,
+                      { width: `${progressPct}%` },
+                    ]}
+                  />
+                </View>
+              </View>
+            )}
+
+            <View style={styles.actionsRow}>
+              <TouchableOpacity
+                style={[styles.downloadBtn, exporting && styles.exportBtnDisabled]}
+                onPress={() => runPdfAction('DOWNLOAD')}
+                disabled={exporting}
+              >
+                <Ionicons name="download-outline" size={17} color={COLORS.primary} />
+                <Text
+                  style={styles.downloadBtnText}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}
+                >
+                  {t.settings.pdfDownloadNowBtn}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.exportBtn, exporting && styles.exportBtnDisabled]}
+                onPress={() => runPdfAction('SHARE')}
+                disabled={exporting}
+              >
+                <Ionicons name="share-social-outline" size={17} color={COLORS.white} />
+                <Text
+                  style={styles.exportBtnText}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}
+                >
+                  {t.settings.pdfExportNowBtn}
+                </Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>
@@ -380,21 +449,82 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: COLORS.primary,
   },
-  exportBtn: {
+  progressBox: {
+    backgroundColor: COLORS.primaryLight,
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 14,
+  },
+  progressHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 6,
+  },
+  progressStageText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  progressPctText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: COLORS.primary,
+  },
+  progressTrack: {
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: COLORS.white,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 4,
+    backgroundColor: COLORS.primary,
+  },
+  actionsRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  downloadBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: 6,
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+    borderRadius: 12,
+    paddingVertical: 13,
+    paddingHorizontal: 8,
+  },
+  downloadBtnText: {
+    color: COLORS.primary,
+    fontSize: 13.5,
+    fontWeight: '800',
+    flexShrink: 1,
+  },
+  exportBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
     backgroundColor: COLORS.primary,
     borderRadius: 12,
     paddingVertical: 13,
+    paddingHorizontal: 8,
   },
   exportBtnDisabled: {
-    opacity: 0.7,
+    opacity: 0.65,
   },
   exportBtnText: {
     color: COLORS.white,
-    fontSize: 14,
+    fontSize: 13.5,
     fontWeight: '800',
+    flexShrink: 1,
   },
 });

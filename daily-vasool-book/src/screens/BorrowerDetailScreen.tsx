@@ -339,6 +339,12 @@ export function BorrowerDetailScreen() {
                 <Text style={styles.changeDayText}>{t.common.edit}</Text>
               </TouchableOpacity>
             </View>
+            {!!borrower.area && (
+              <View style={styles.addressRow}>
+                <Ionicons name="location-outline" size={14} color={COLORS.primary} />
+                <Text style={styles.addressText}>{borrower.area}</Text>
+              </View>
+            )}
             {!!borrower.notes && <Text style={styles.notes}>{borrower.notes}</Text>}
             {phones.length > 0 && (
               <View style={styles.phoneList}>
@@ -568,6 +574,18 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: COLORS.textMuted,
     marginTop: 4,
+  },
+  addressRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 5,
+    marginTop: 6,
+  },
+  addressText: {
+    flex: 1,
+    fontSize: 13,
+    color: COLORS.textSecondary,
+    fontWeight: '600',
   },
   iconActions: {
     flexDirection: 'row',

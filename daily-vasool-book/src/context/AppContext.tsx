@@ -8,7 +8,7 @@ import React, {
   useState,
 } from 'react';
 import * as Notifications from 'expo-notifications';
-import { AppState } from 'react-native';
+import { Alert, AppState } from 'react-native';
 import {
   computeDashboardMetrics,
   getSettings,
@@ -31,8 +31,8 @@ import {
   getStoredAuthSession,
   GoogleAuthSession,
   GoogleSignInOutcome,
-  refreshAuthSessionProfileIfNeeded,
   signInWithGoogleAndVerifyServer,
+  verifyDailySessionAccessOnline,
 } from '../services/googleAuthService';
 import {
   AUTO_BACKUP_INTERVAL_MS,
@@ -97,6 +97,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   pdfReminderEnabled: true,
   lastAllTimePdfAt: null,
   collectionsSortMode: 'GIVEN_DATE',
+  hasCompletedSetup: false,
+  hasSeenTour: false,
 };
 
 const EMPTY_METRICS: DashboardMetrics = {
@@ -172,6 +174,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         loadedSettings
       );
 
+      const hasValidSession = Boolean(loadedSession?.token && loadedSession?.email);
       setSettings(loadedSettings);
       setCategories(loadedCategories.length > 0 ? loadedCategories : DEFAULT_DC_CATEGORIES);
       setBorrowers(loadedBorrowers);
@@ -181,15 +184,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setAuthSession(loadedSession);
       setAutoSyncStatus(deriveSyncStatus(loadedSettings, loadedSession));
 
-      if (
-        loadedSession &&
-        !loadedSession.name.trim() &&
-        loadedSettings.backupServerUrl.trim()
-      ) {
-        void refreshAuthSessionProfileIfNeeded(loadedSettings.backupServerUrl).then(
-          (refreshed) => {
-            if (refreshed && refreshed.name.trim()) {
-              setAuthSession(refreshed);
+      if (hasValidSession && loadedSettings.backupServerUrl.trim()) {
+        void verifyDailySessionAccessOnline(loadedSettings.backupServerUrl).then(
+          (res) => {
+            if (res.status === 'REVOKED') {
+              const langT = getTranslations(loadedSettings.language);
+              setAuthSession(null);
+              setAutoSyncStatus('idle');
+              setStartupAuthComplete(false);
+              setIsLocked(false);
+              Alert.alert(langT.auth.accessDeniedTitle, langT.auth.accessRevokedBody);
+            } else if (res.status === 'ALLOWED' && res.session) {
+              setAuthSession(res.session);
             }
           }
         );
@@ -197,10 +203,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       if (isInitial) {
         const shouldLock =
-          (loadedSettings.pinEnabled && Boolean(loadedSettings.pinHash)) ||
-          loadedSettings.biometricEnabled;
+          hasValidSession &&
+          ((loadedSettings.pinEnabled && Boolean(loadedSettings.pinHash)) ||
+            loadedSettings.biometricEnabled);
         setIsLocked(shouldLock);
-        setStartupAuthComplete(Boolean(loadedSession));
+        setStartupAuthComplete(hasValidSession);
         setReady(true);
       }
     },
@@ -217,6 +224,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (!latest.backupServerUrl.trim() || !session?.token || !isValidBackupEmail(session.email)) {
           setAutoSyncStatus('idle');
           return;
+        }
+        if (onReconnect) {
+          const check = await verifyDailySessionAccessOnline(latest.backupServerUrl);
+          if (check.status === 'REVOKED') {
+            const langT = getTranslations(latest.language);
+            setAuthSession(null);
+            setAutoSyncStatus('idle');
+            setStartupAuthComplete(false);
+            setIsLocked(false);
+            Alert.alert(langT.auth.accessDeniedTitle, langT.auth.accessRevokedBody);
+            return;
+          }
         }
         if (!hasPendingBackupChanges(latest)) {
           setAutoSyncStatus('synced');

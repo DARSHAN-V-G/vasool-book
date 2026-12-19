@@ -170,7 +170,7 @@ function getPdfLabels(language: AppLanguage): PdfLabels {
       colBorrowerNames: 'பெயர் 1 & பெயர் 2',
       colPhones: 'தொலைபேசி',
       colSchedule: 'வசூல் அட்டவணை',
-      colNotes: 'குறிப்பு',
+      colNotes: 'முகவரி / குறிப்பு',
       colActiveCount: 'நடப்பு',
       colPending: 'பாக்கி',
       monthlyDueDayBadge: (day) => `மாதம் (${day}ம் நாள்)`,
@@ -255,7 +255,7 @@ function getPdfLabels(language: AppLanguage): PdfLabels {
     colBorrowerNames: 'Name 1 & Name 2',
     colPhones: 'Phone(s)',
     colSchedule: 'Collection Schedule',
-    colNotes: 'Notes',
+    colNotes: 'Address / Notes',
     colActiveCount: 'Active',
     colPending: 'Pending',
     monthlyDueDayBadge: (day) => `Monthly (Day ${day})`,
@@ -630,13 +630,17 @@ export function buildBackupReportHtml(input: PdfReportInput): string {
                 ? `<br/><span class="red-sub">${escapeHtml(L.plusInterest(formatCurrency(pendingMonthlyInt, sym)))}</span>`
                 : '';
 
+            const addrAndNotes = [b.area.trim(), b.notes.trim()]
+              .filter(Boolean)
+              .join(' · ');
+
             return `
               <tr>
                 <td>${idx + 1}</td>
                 <td><strong>${escapeHtml(b.name)}</strong>${name2Line}</td>
                 <td>${phoneHtml}</td>
                 <td>${escapeHtml(scheduleText)}</td>
-                <td>${b.notes.trim() ? escapeHtml(b.notes.trim()) : '—'}</td>
+                <td>${addrAndNotes ? escapeHtml(addrAndNotes) : '—'}</td>
                 <td class="num">${bActiveLoans.length}</td>
                 <td class="num ${pendingDaily > 0 || pendingMonthlyInt > 0 ? 'blue' : 'muted'}">
                   <strong>${escapeHtml(formatCurrency(pendingDaily, sym))}</strong>${pendingSub}

@@ -16,7 +16,9 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText as Text, AppTextInput as TextInput } from '../components/ScaledText';
+import { AppTourModal } from '../components/AppTourModal';
 import { RecoveryModalMode, SafetyRecoveryModal } from '../components/SafetyRecoveryModal';
+import { UserProfileCard } from '../components/UserProfileCard';
 import { useApp } from '../context/AppContext';
 import { exportFullBackupPayload, deleteDcCategory, hashPin, upsertDcCategory } from '../db/repository';
 import { useAndroidKeyboardHeight } from '../hooks/useAndroidKeyboardHeight';
@@ -42,6 +44,7 @@ import {
 import {
   formatCollectionSchedule,
   formatCurrency,
+  formatDisplayUserName,
   formatTimestampDate,
   getWeekdayName,
   WEEKDAY_INDICES,
@@ -105,7 +108,7 @@ export function SettingsScreen() {
   );
 
   const [newPin, setNewPin] = useState('');
-  const [serverUrl, setServerUrl] = useState(settings.backupServerUrl);
+  const [showTourModal, setShowTourModal] = useState(false);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [backupModalVisible, setBackupModalVisible] = useState(false);
@@ -116,7 +119,6 @@ export function SettingsScreen() {
 
   useEffect(() => {
     setDraftExcludedDays(settings.defaultExcludedDays);
-    setServerUrl(settings.backupServerUrl);
   }, [settings]);
 
   const openCategoriesModal = () => {
@@ -310,23 +312,20 @@ export function SettingsScreen() {
             ? t.settings.autoSyncError
             : t.settings.autoSyncUnconfigured;
 
+  const internalServerUrl = (
+    settings.backupServerUrl || 'https://vasool-book.onrender.com'
+  ).trim();
+
   const getEffectiveSyncSettings = () => ({
     ...settings,
-    backupServerUrl: serverUrl.trim(),
+    backupServerUrl: internalServerUrl,
     backupEmail: authSession?.email || settings.backupEmail,
   });
-
-  const saveSyncConfig = async () => {
-    await updateAppSettings({
-      backupServerUrl: serverUrl.trim(),
-    });
-  };
 
   const handleGoogleSignIn = async () => {
     try {
       setBusyAction('googleAuth');
-      await saveSyncConfig();
-      const outcome = await signInWithGoogle(serverUrl.trim());
+      const outcome = await signInWithGoogle(internalServerUrl);
       if (!outcome.cancelled) {
         await refreshAll();
       }
@@ -346,8 +345,7 @@ export function SettingsScreen() {
   const handleTestConnection = async () => {
     try {
       setBusyAction('test');
-      await saveSyncConfig();
-      const res = await testBackupServerConnection(serverUrl);
+      const res = await testBackupServerConnection(internalServerUrl);
       Alert.alert(
         t.common.success,
         tFormat(t.settings.connectionOk, { db: res.database })
@@ -366,7 +364,6 @@ export function SettingsScreen() {
     }
     try {
       setBusyAction('backup');
-      await saveSyncConfig();
       const result = await uploadBackupToMongo(getEffectiveSyncSettings());
       await refreshAll();
       Alert.alert(
@@ -403,7 +400,6 @@ export function SettingsScreen() {
         onPress: async () => {
           try {
             setBusyAction('restore');
-            await saveSyncConfig();
             const restored = await restoreLatestFromMongo(
               getEffectiveSyncSettings(),
               snapshotId
@@ -436,7 +432,6 @@ export function SettingsScreen() {
     }
     try {
       setBusyAction('history');
-      await saveSyncConfig();
       const list = await listCloudBackups(getEffectiveSyncSettings());
       setSnapshots(list);
       setBackupModalView('HISTORY');
@@ -466,6 +461,16 @@ export function SettingsScreen() {
       keyboardShouldPersistTaps="handled"
       showsHorizontalScrollIndicator={false}
     >
+      {/* Account Profile Card */}
+      <UserProfileCard
+        session={authSession}
+        onOpenBackup={() => {
+          setBackupModalView('MAIN');
+          setBackupModalVisible(true);
+        }}
+        onSignOut={handleGoogleSignOut}
+      />
+
       {/* Language Switcher */}
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>{t.settings.languageSection}</Text>
@@ -698,7 +703,23 @@ export function SettingsScreen() {
           </View>
           <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
         </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.backupLaunchBtn, { marginTop: 8 }]}
+          onPress={() => setShowTourModal(true)}
+        >
+          <View style={styles.backupLaunchLeft}>
+            <Ionicons name="compass-outline" size={18} color={COLORS.primary} />
+            <Text style={styles.backupLaunchText}>{t.settings.tourBtn}</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
+        </TouchableOpacity>
       </View>
+
+      <AppTourModal
+        visible={showTourModal}
+        onClose={() => setShowTourModal(false)}
+      />
 
       <SafetyRecoveryModal
         visible={recoveryModalVisible}
@@ -808,17 +829,6 @@ export function SettingsScreen() {
                 </Text>
                 <Text style={styles.helper}>{t.settings.autoSyncNote} · {autoSyncLabel}</Text>
 
-                <Text style={styles.label}>{t.settings.serverUrlLabel}</Text>
-                <TextInput
-                  style={styles.input}
-                  autoCapitalize="none"
-                  value={serverUrl}
-                  onChangeText={setServerUrl}
-                  placeholder={t.settings.serverUrlPlaceholder}
-                  placeholderTextColor={COLORS.textMuted}
-                />
-                <Text style={styles.helper}>{t.settings.serverUrlHint}</Text>
-
                 <Text style={styles.label}>{t.settings.backupEmailLabel}</Text>
                 {authSession ? (
                   <View style={styles.googleAccountBox}>
@@ -826,19 +836,10 @@ export function SettingsScreen() {
                       <Text style={styles.googleAccountLabel}>
                         {t.settings.googleSignedInAs}
                       </Text>
-                      {Boolean(authSession.name?.trim()) && (
-                        <Text style={styles.googleAccountName} numberOfLines={1}>
-                          {authSession.name.trim()}
-                        </Text>
-                      )}
-                      <Text
-                        style={
-                          authSession.name?.trim()
-                            ? styles.googleAccountEmailSub
-                            : styles.googleAccountEmail
-                        }
-                        numberOfLines={1}
-                      >
+                      <Text style={styles.googleAccountName} numberOfLines={1}>
+                        {formatDisplayUserName(authSession.name, authSession.email)}
+                      </Text>
+                      <Text style={styles.googleAccountEmailSub} numberOfLines={1}>
                         {authSession.email}
                       </Text>
                     </View>

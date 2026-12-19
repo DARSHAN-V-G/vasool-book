@@ -3,11 +3,15 @@ import express from 'express';
 import { requireAuthSession } from './middleware/auth.js';
 import { createAuthRouter } from './routes/authRoutes.js';
 import { createBackupRouter } from './routes/backupRoutes.js';
+import { createDailyUsersRouter } from './routes/dailyUsersRoutes.js';
+import { renderDailyAdminHtml } from './views/dailyAdminPage.js';
 
 export function createApp({
   repository,
+  allowlistRepository = null,
   googleClientId = process.env.GOOGLE_CLIENT_ID || '',
   tokenSecret = process.env.AUTH_TOKEN_SECRET || '',
+  adminApiKey = process.env.ADMIN_API_KEY || '',
   verifyGoogleToken = null,
   getDbStatus = () => 'connected',
 }) {
@@ -28,14 +32,31 @@ export function createApp({
 
   app.use(
     '/api/auth',
-    createAuthRouter({ googleClientId, tokenSecret, verifyGoogleToken })
+    createAuthRouter({
+      googleClientId,
+      tokenSecret,
+      verifyGoogleToken,
+      allowlistRepository,
+    })
   );
 
   app.use(
     '/api/backup',
     requireAuthSession(tokenSecret),
-    createBackupRouter(repository)
+    createBackupRouter(repository, allowlistRepository)
   );
+
+  if (allowlistRepository) {
+    app.use(
+      '/api/daily-users',
+      createDailyUsersRouter({ allowlistRepository, adminApiKey })
+    );
+  }
+
+  app.get(['/admin', '/daily-admin'], (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.type('html').send(renderDailyAdminHtml());
+  });
 
   app.use((err, req, res, _next) => {
     console.error('[Server Error]', err);

@@ -202,7 +202,7 @@ export function CollectionsScreen() {
     return dateDailyItems.filter((item) => {
       if (!item.borrower) return false;
       if (q) {
-        const hay = `${item.borrower.name} ${item.borrower.secondName} ${item.borrower.notes}`.toLowerCase();
+        const hay = `${item.borrower.name} ${item.borrower.secondName} ${item.borrower.area} ${item.borrower.notes}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       if (statusFilter === 'PENDING') {
@@ -228,7 +228,7 @@ export function CollectionsScreen() {
       .filter((item) => {
         if (!item.borrower) return false;
         if (!q) return true;
-        const hay = `${item.borrower.name} ${item.borrower.secondName} ${item.borrower.notes}`.toLowerCase();
+        const hay = `${item.borrower.name} ${item.borrower.secondName} ${item.borrower.area} ${item.borrower.notes}`.toLowerCase();
         return hay.includes(q);
       });
   }, [activeMonthlyLoans, search, borrowerMap, txByLoan]);
@@ -373,6 +373,9 @@ export function CollectionsScreen() {
     if (!borrower) return null;
 
     const metaParts: string[] = [];
+    if (borrower.area) {
+      metaParts.push(borrower.area);
+    }
     if (loan.categoryName) {
       metaParts.push(loan.categoryName);
     }

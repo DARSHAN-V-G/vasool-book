@@ -87,8 +87,27 @@ function computeStats(data) {
   };
 }
 
-export function createBackupRouter(repository) {
+export function createBackupRouter(repository, allowlistRepository = null) {
   const router = express.Router();
+
+  const checkDailyAccessIfNeeded = async (appType, authEmail, res) => {
+    if (normalizeAppType(appType) !== 'daily') {
+      return true;
+    }
+    if (!allowlistRepository) {
+      return false;
+    }
+    const allowed = await allowlistRepository.isEmailAllowed(authEmail);
+    if (!allowed) {
+      res.status(403).json({
+        code: 'EMAIL_NOT_ALLOWED',
+        error:
+          'Access denied: this Google email is not authorized for Daily Vasool Book.',
+      });
+      return false;
+    }
+    return true;
+  };
 
   router.post('/', async (req, res, next) => {
     try {
@@ -101,6 +120,9 @@ export function createBackupRouter(repository) {
       const email = authEmail || normalizeEmail(req.body.email);
       const userName = String(req.auth?.name || req.body.userName || '').trim();
       const appType = normalizeAppType(req.body.appType);
+      if (!(await checkDailyAccessIfNeeded(appType, email, res))) {
+        return;
+      }
       const stats = computeStats(req.body.data);
       const snapshot = await repository.createSnapshot({
         email,
@@ -113,6 +135,7 @@ export function createBackupRouter(repository) {
         stats,
         data: {
           settings: req.body.data.settings || {},
+          categories: Array.isArray(req.body.data.categories) ? req.body.data.categories : [],
           borrowers: req.body.data.borrowers,
           loans: req.body.data.loans,
           transactions: req.body.data.transactions,
@@ -145,6 +168,9 @@ export function createBackupRouter(repository) {
       if (owner.error) {
         return res.status(400).json({ error: owner.error });
       }
+      if (!(await checkDailyAccessIfNeeded(owner.appType, owner.email, res))) {
+        return;
+      }
       const snapshot = await repository.getLatestSnapshot(owner);
       if (!snapshot) {
         return res.status(404).json({ error: 'No backup found for this account.' });
@@ -160,6 +186,9 @@ export function createBackupRouter(repository) {
       const owner = parseOwnerQuery(req.query, req.auth?.email);
       if (owner.error) {
         return res.status(400).json({ error: owner.error });
+      }
+      if (!(await checkDailyAccessIfNeeded(owner.appType, owner.email, res))) {
+        return;
       }
       const limit = Math.min(50, Math.max(1, Number(req.query.limit || 20)));
       const history = await repository.listSnapshots(owner, limit);
@@ -182,6 +211,15 @@ export function createBackupRouter(repository) {
       if (!canAccessSnapshot(snapshot, authEmail, requestedAppType)) {
         return res.status(403).json({ error: 'Forbidden: snapshot belongs to another account or app.' });
       }
+      if (
+        !(await checkDailyAccessIfNeeded(
+          requestedAppType || snapshot.appType,
+          authEmail,
+          res
+        ))
+      ) {
+        return;
+      }
       return res.json({ snapshot });
     } catch (err) {
       return next(err);
@@ -200,6 +238,15 @@ export function createBackupRouter(repository) {
         : null;
       if (!canAccessSnapshot(existing, authEmail, requestedAppType)) {
         return res.status(403).json({ error: 'Forbidden: snapshot belongs to another account or app.' });
+      }
+      if (
+        !(await checkDailyAccessIfNeeded(
+          requestedAppType || existing.appType,
+          authEmail,
+          res
+        ))
+      ) {
+        return;
       }
       await repository.deleteSnapshotById(req.params.id);
       return res.json({ message: 'Snapshot deleted.', id: req.params.id });

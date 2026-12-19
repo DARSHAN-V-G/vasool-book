@@ -47,9 +47,12 @@ const backupSnapshotSchema = new mongoose.Schema(
     },
     data: {
       settings: { type: mongoose.Schema.Types.Mixed, default: {} },
+      categories: { type: [mongoose.Schema.Types.Mixed], default: [] },
       borrowers: { type: [mongoose.Schema.Types.Mixed], default: [] },
       loans: { type: [mongoose.Schema.Types.Mixed], default: [] },
       transactions: { type: [mongoose.Schema.Types.Mixed], default: [] },
+      trashItems: { type: [mongoose.Schema.Types.Mixed], default: [] },
+      auditLogs: { type: [mongoose.Schema.Types.Mixed], default: [] },
     },
   },
   {

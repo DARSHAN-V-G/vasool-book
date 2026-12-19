@@ -16,6 +16,8 @@ import {
   formatCollectionSchedule,
   formatDisplayDate,
   formatDisplayTime,
+  formatDisplayUserName,
+  getUserInitials,
   isoToDmy,
   isValidTimeString,
   parsePhoneNumbers,
@@ -333,6 +335,11 @@ test('DD/MM/YY and 12h time format helpers round-trip cleanly', () => {
   assert.equal(formatBorrowerDisplayName(makeBorrower()), 'Ravi & Lakshmi');
   const phones = parsePhoneNumbers(serializePhoneNumbers(['9876543210', '9876543210', '9123456789']));
   assert.deepEqual(phones, ['9876543210', '9123456789']);
+
+  assert.equal(formatDisplayUserName('  Karthik Raja ', 'k@gmail.com'), 'Karthik Raja');
+  assert.equal(formatDisplayUserName('', 'darshan.vg@gmail.com'), 'Darshan Vg');
+  assert.equal(getUserInitials('Darshan V G'), 'DG');
+  assert.equal(getUserInitials('Murugan'), 'MU');
 });
 
 test('monthly interest loan calculates clamped due dates, elapsed months, and pending interest', () => {
@@ -486,7 +493,12 @@ test('analytics computes Daily, Weekly, TodayCard, and Trend metrics accurately'
 
 test('buildBackupReportHtml renders Daily Vasool Book HTML with category sheets & wraps >15 payments', () => {
   const settings = makeSettings({ defaultExcludedDays: [0] });
-  const b1 = makeBorrower({ id: 'b1', name: 'Murugan', secondName: 'Selvi' });
+  const b1 = makeBorrower({
+    id: 'b1',
+    name: 'Murugan',
+    secondName: 'Selvi',
+    area: 'Gandhi Road',
+  });
   const loan = makeDailyLoan({
     id: 'l_wrap',
     borrowerId: 'b1',
@@ -527,6 +539,7 @@ test('buildBackupReportHtml renders Daily Vasool Book HTML with category sheets 
   assert.ok(html.includes('100 Days'));
   assert.ok(html.includes('cont. 16–16'));
   assert.ok(html.includes('Murugan'));
+  assert.ok(html.includes('Gandhi Road'));
 });
 
 test('auditLogMath tracks 30-day trash expiry and old -> new diffs for Daily transactions and loans', () => {

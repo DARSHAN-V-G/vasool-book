@@ -82,7 +82,7 @@ export function BorrowersScreen() {
           return false;
         }
         if (!q) return true;
-        return `${b.name} ${b.secondName} ${b.phone} ${b.notes}`
+        return `${b.name} ${b.secondName} ${b.phone} ${b.area} ${b.notes}`
           .toLowerCase()
           .includes(q);
       })
@@ -197,6 +197,7 @@ export function BorrowersScreen() {
                   <Text style={styles.name}>{formatBorrowerDisplayName(item)}</Text>
                   <Text style={styles.meta}>
                     {scheduleText}
+                    {item.area ? ` · ${item.area}` : ''}
                     {item.notes ? ` · ${item.notes}` : ''}
                   </Text>
                 </View>

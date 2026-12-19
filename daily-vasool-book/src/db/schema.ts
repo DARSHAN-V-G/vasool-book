@@ -21,7 +21,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
   last_local_change_at TEXT,
   pdf_reminder_enabled INTEGER NOT NULL DEFAULT 1,
   last_all_time_pdf_at TEXT,
-  collections_sort_mode TEXT NOT NULL DEFAULT 'GIVEN_DATE'
+  collections_sort_mode TEXT NOT NULL DEFAULT 'GIVEN_DATE',
+  has_completed_setup INTEGER NOT NULL DEFAULT 0,
+  has_seen_tour INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS dc_categories (

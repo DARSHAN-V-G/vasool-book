@@ -66,6 +66,8 @@ interface SettingsRow {
   pdf_reminder_enabled: number;
   last_all_time_pdf_at: string | null;
   collections_sort_mode?: string | null;
+  has_completed_setup?: number;
+  has_seen_tour?: number;
 }
 
 interface DcCategoryRow {
@@ -191,6 +193,8 @@ function mapSettings(row: SettingsRow): AppSettings {
     lastAllTimePdfAt: row.last_all_time_pdf_at || null,
     collectionsSortMode:
       row.collections_sort_mode === 'ROUTE_ORDER' ? 'ROUTE_ORDER' : 'GIVEN_DATE',
+    hasCompletedSetup: Boolean(row.has_completed_setup),
+    hasSeenTour: Boolean(row.has_seen_tour),
   };
 }
 
@@ -409,6 +413,8 @@ const NON_DATA_SETTING_KEYS = new Set<keyof AppSettings>([
   'pdfReminderEnabled',
   'lastAllTimePdfAt',
   'collectionsSortMode',
+  'hasCompletedSetup',
+  'hasSeenTour',
 ]);
 
 async function touchLocalDataChange(): Promise<void> {
@@ -458,7 +464,9 @@ export async function updateSettings(
       last_local_change_at = ?,
       pdf_reminder_enabled = ?,
       last_all_time_pdf_at = ?,
-      collections_sort_mode = ?
+      collections_sort_mode = ?,
+      has_completed_setup = ?,
+      has_seen_tour = ?
      WHERE id = 1`,
     [
       merged.language,
@@ -476,6 +484,8 @@ export async function updateSettings(
       merged.pdfReminderEnabled ? 1 : 0,
       merged.lastAllTimePdfAt,
       merged.collectionsSortMode === 'ROUTE_ORDER' ? 'ROUTE_ORDER' : 'GIVEN_DATE',
+      merged.hasCompletedSetup ? 1 : 0,
+      merged.hasSeenTour ? 1 : 0,
     ]
   );
 

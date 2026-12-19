@@ -23,6 +23,48 @@ function matchesOwner(snapshot, ownerOrId) {
   return normalizeTestAppType(snapshot.appType) === targetAppType;
 }
 
+function createInMemoryAllowlistRepository(initialEmails = []) {
+  const allowed = new Map();
+  for (const raw of initialEmails) {
+    const email = String(raw || '').trim().toLowerCase();
+    if (email) {
+      allowed.set(email, {
+        _id: `allow_${email}`,
+        email,
+        note: '',
+        createdAt: new Date().toISOString(),
+      });
+    }
+  }
+  return {
+    async isEmailAllowed(email) {
+      return allowed.has(String(email || '').trim().toLowerCase());
+    },
+    async listAllowedEmails() {
+      return Array.from(allowed.values()).sort((a, b) =>
+        a.email.localeCompare(b.email)
+      );
+    },
+    async addAllowedEmail(email, note = '') {
+      const normalized = String(email || '').trim().toLowerCase();
+      const doc = {
+        _id: `allow_${normalized}`,
+        email: normalized,
+        note: String(note || ''),
+        createdAt: new Date().toISOString(),
+      };
+      allowed.set(normalized, doc);
+      return doc;
+    },
+    async removeAllowedEmail(email) {
+      const normalized = String(email || '').trim().toLowerCase();
+      const existing = allowed.get(normalized) || null;
+      allowed.delete(normalized);
+      return existing;
+    },
+  };
+}
+
 function createInMemoryRepository() {
   const store = [];
   let seq = 1;
@@ -109,10 +151,13 @@ async function invokeApp(app, { method = 'GET', url = '/', headers = {}, body = 
 
 test('health endpoint returns ok', async () => {
   const repository = createInMemoryRepository();
+  const allowlistRepository = createInMemoryAllowlistRepository(['owner@gmail.com']);
   const app = createApp({
     repository,
+    allowlistRepository,
     googleClientId: 'test-web-client-id',
     tokenSecret: 'test-session-secret',
+    adminApiKey: 'test-admin-key',
     getDbStatus: () => 'in-memory-test',
   });
 
@@ -125,10 +170,13 @@ test('health endpoint returns ok', async () => {
 
 test('Google OAuth login, bearer protection, snapshot isolation, Tamil UTF-8, and legacy claim', async () => {
   const repository = createInMemoryRepository();
+  const allowlistRepository = createInMemoryAllowlistRepository(['owner@gmail.com']);
   const app = createApp({
     repository,
+    allowlistRepository,
     googleClientId: 'test-web-client-id',
     tokenSecret: 'test-session-secret',
+    adminApiKey: 'test-admin-key',
     verifyGoogleToken: async (idToken) => {
       if (idToken === 'valid-owner-token') {
         return { email: 'Owner@Gmail.COM', sub: 'google-1', name: 'Owner' };
@@ -313,4 +361,122 @@ test('Google OAuth login, bearer protection, snapshot isolation, Tamil UTF-8, an
     headers: { authorization: `Bearer ${ownerToken}` },
   });
   assert.equal(crossAppRes.status, 403);
+});
+
+test('Daily Vasool Book restricts auth & backup to /api/daily-users allowlist while Weekly remains open', async () => {
+  const repository = createInMemoryRepository();
+  const allowlistRepository = createInMemoryAllowlistRepository([]);
+  const app = createApp({
+    repository,
+    allowlistRepository,
+    googleClientId: 'test-web-client-id',
+    tokenSecret: 'test-session-secret',
+    adminApiKey: 'super-secret-admin-key',
+    verifyGoogleToken: async (idToken) => {
+      if (idToken === 'user-a') {
+        return {
+          email: 'allowed.user@gmail.com',
+          sub: 'u-1',
+          name: 'Allowed User',
+          picture: 'https://example.com/avatar-a.png',
+        };
+      }
+      if (idToken === 'user-b') {
+        return { email: 'blocked.user@gmail.com', sub: 'u-2', name: 'Blocked User' };
+      }
+      throw new Error('Invalid token');
+    },
+    getDbStatus: () => 'in-memory-test',
+  });
+
+  // 1. Admin API rejects missing/invalid x-admin-key
+  const noKeyRes = await invokeApp(app, {
+    method: 'GET',
+    url: '/api/daily-users',
+  });
+  assert.equal(noKeyRes.status, 401);
+
+  // 2. Daily login blocked before email is added (fail-closed)
+  const deniedBeforeAdd = await invokeApp(app, {
+    method: 'POST',
+    url: '/api/auth/google',
+    body: { idToken: 'user-a', appType: 'daily' },
+  });
+  assert.equal(deniedBeforeAdd.status, 403);
+  assert.equal(deniedBeforeAdd.json.code, 'EMAIL_NOT_ALLOWED');
+
+  // 3. Weekly login (no appType / weekly) works unrestricted even for blocked.user@gmail.com
+  const weeklyRes = await invokeApp(app, {
+    method: 'POST',
+    url: '/api/auth/google',
+    body: { idToken: 'user-b' },
+  });
+  assert.equal(weeklyRes.status, 200);
+  const userBWeeklyToken = weeklyRes.json.token;
+
+  // Weekly token cannot access Daily backup routes either when not on allowlist
+  const blockedDailyBackup = await invokeApp(app, {
+    method: 'GET',
+    url: '/api/backup/history?appType=daily',
+    headers: { authorization: `Bearer ${userBWeeklyToken}` },
+  });
+  assert.equal(blockedDailyBackup.status, 403);
+  assert.equal(blockedDailyBackup.json.code, 'EMAIL_NOT_ALLOWED');
+
+  // 4. Admin adds allowed.user@gmail.com via /api/daily-users
+  const addRes = await invokeApp(app, {
+    method: 'POST',
+    url: '/api/daily-users',
+    headers: { 'x-admin-key': 'super-secret-admin-key' },
+    body: { email: 'Allowed.User@Gmail.com', note: 'Staff phone' },
+  });
+  assert.equal(addRes.status, 201);
+
+  const listRes = await invokeApp(app, {
+    method: 'GET',
+    url: '/api/daily-users',
+    headers: { 'x-admin-key': 'super-secret-admin-key' },
+  });
+  assert.equal(listRes.status, 200);
+  assert.equal(listRes.json.count, 1);
+  assert.equal(listRes.json.users[0].email, 'allowed.user@gmail.com');
+
+  // 5. Now user-a can sign in to Daily, check /api/auth/me?appType=daily, and upload/fetch Daily backups
+  const allowedLogin = await invokeApp(app, {
+    method: 'POST',
+    url: '/api/auth/google',
+    body: { idToken: 'user-a', appType: 'daily' },
+  });
+  assert.equal(allowedLogin.status, 200);
+  const dailyToken = allowedLogin.json.token;
+
+  const meOk = await invokeApp(app, {
+    method: 'GET',
+    url: '/api/auth/me?appType=daily',
+    headers: { authorization: `Bearer ${dailyToken}` },
+  });
+  assert.equal(meOk.status, 200);
+  assert.equal(meOk.json.user.picture, 'https://example.com/avatar-a.png');
+
+  // 6. Admin revokes allowed.user@gmail.com -> /api/auth/me?appType=daily and /api/backup?appType=daily return 403 immediately
+  const delRes = await invokeApp(app, {
+    method: 'DELETE',
+    url: `/api/daily-users/${encodeURIComponent('allowed.user@gmail.com')}`,
+    headers: { 'x-admin-key': 'super-secret-admin-key' },
+  });
+  assert.equal(delRes.status, 200);
+
+  const meRevoked = await invokeApp(app, {
+    method: 'GET',
+    url: '/api/auth/me?appType=daily',
+    headers: { authorization: `Bearer ${dailyToken}` },
+  });
+  assert.equal(meRevoked.status, 403);
+  assert.equal(meRevoked.json.code, 'EMAIL_NOT_ALLOWED');
+
+  // 7. Admin HTML page renders Master Password login & /api/daily-users client wiring
+  const adminPage = await invokeApp(app, { method: 'GET', url: '/admin' });
+  assert.equal(adminPage.status, 200);
+  assert.ok(adminPage.raw.includes('Master Password Login'));
+  assert.ok(adminPage.raw.includes('/api/daily-users'));
 });

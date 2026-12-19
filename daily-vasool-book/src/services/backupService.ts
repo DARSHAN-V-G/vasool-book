@@ -159,7 +159,7 @@ async function requireAuthenticatedSyncConfig(settings: AppSettings): Promise<{
 }
 
 async function handleAuthFailureStatus(res: Response): Promise<void> {
-  if (res.status === 401) {
+  if (res.status === 401 || res.status === 403) {
     await clearStoredAuthSession();
   }
 }

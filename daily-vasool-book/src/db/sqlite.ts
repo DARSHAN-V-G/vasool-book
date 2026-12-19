@@ -26,9 +26,27 @@ async function ensureDefaultCategories(db: SQLite.SQLiteDatabase): Promise<void>
   }
 }
 
+async function ensureSettingsColumns(db: SQLite.SQLiteDatabase): Promise<void> {
+  const columns = await db.getAllAsync<{ name: string }>(
+    'PRAGMA table_info(app_settings)'
+  );
+  const names = new Set(columns.map((c) => c.name));
+  if (!names.has('has_completed_setup')) {
+    await db.execAsync(
+      'ALTER TABLE app_settings ADD COLUMN has_completed_setup INTEGER NOT NULL DEFAULT 0'
+    );
+  }
+  if (!names.has('has_seen_tour')) {
+    await db.execAsync(
+      'ALTER TABLE app_settings ADD COLUMN has_seen_tour INTEGER NOT NULL DEFAULT 0'
+    );
+  }
+}
+
 async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
   const db = await SQLite.openDatabaseAsync('daily_vasool.db');
   await db.execAsync(CREATE_TABLES_SQL);
+  await ensureSettingsColumns(db);
   await ensureDefaultCategories(db);
 
   // Purge soft-deleted items older than 30 days on startup

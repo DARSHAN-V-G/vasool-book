@@ -15,25 +15,27 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppText as Text, AppTextInput as TextInput } from '../components/ScaledText';
 import { useApp } from '../context/AppContext';
-import { hashPin } from '../db/repository';
+import { getSettings, hashPin } from '../db/repository';
 import { useAndroidKeyboardHeight } from '../hooks/useAndroidKeyboardHeight';
 import { tFormat } from '../i18n';
 import {
   checkLatestCloudBackupSummary,
-  CloudSnapshotSummary,
   restoreLatestFromMongo,
 } from '../services/backupService';
+import { DailyAccessBlockedError } from '../services/googleAuthService';
 import { COLORS } from '../theme/colors';
-import { formatTimestampDate } from '../utils/format';
+import { AppLanguage, WeekdayIndex } from '../types/domain';
+import { formatCurrency, getWeekdayName, WEEKDAY_INDICES } from '../utils/format';
+import { calculateDcLoanFromCategory } from '../utils/loanMath';
 
-type OnboardingStage = 'GOOGLE_SIGN_IN' | 'RESTORE_OFFER' | 'LOCK_SETUP';
+type OnboardingStage = 'GOOGLE_SIGN_IN' | 'DEFAULTS_SETUP' | 'LOCK_SETUP';
+type SchedulePreset = 'ALL_7' | 'NO_SUN' | 'CUSTOM';
 
 export function GoogleAuthScreen() {
   const {
     settings,
+    categories,
     t,
-    borrowers,
-    loans,
     signInWithGoogle,
     updateAppSettings,
     refreshAll,
@@ -41,12 +43,25 @@ export function GoogleAuthScreen() {
   } = useApp();
 
   const [stage, setStage] = useState<OnboardingStage>('GOOGLE_SIGN_IN');
-  const [serverUrl, setServerUrl] = useState(settings.backupServerUrl);
-  const [showServerConfig, setShowServerConfig] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [statusLabel, setStatusLabel] = useState('');
 
-  const [foundSnapshot, setFoundSnapshot] = useState<CloudSnapshotSummary | null>(null);
+  // First-login defaults wizard state
+  const [draftLang, setDraftLang] = useState<AppLanguage>(settings.language);
+  const [schedulePreset, setSchedulePreset] = useState<SchedulePreset>(() => {
+    if (settings.defaultExcludedDays.length === 1 && settings.defaultExcludedDays[0] === 0) {
+      return 'NO_SUN';
+    }
+    return settings.defaultExcludedDays.length > 0 ? 'CUSTOM' : 'ALL_7';
+  });
+  const [customExcludedDays, setCustomExcludedDays] = useState<WeekdayIndex[]>(
+    settings.defaultExcludedDays.length > 0 ? settings.defaultExcludedDays : [0]
+  );
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>(
+    settings.defaultCategoryId || 'dc_100'
+  );
 
+  // Lock setup state
   const [pinInput, setPinInput] = useState('');
   const [enableBiometric, setEnableBiometric] = useState(false);
   const [biometricSupported, setBiometricSupported] = useState(false);
@@ -61,14 +76,10 @@ export function GoogleAuthScreen() {
   };
 
   useEffect(() => {
-    if (keyboardHeight > 0 && (showServerConfig || stage === 'LOCK_SETUP')) {
+    if (keyboardHeight > 0 && stage === 'LOCK_SETUP') {
       scrollToBottomSoon();
     }
-  }, [keyboardHeight, showServerConfig, stage]);
-
-  useEffect(() => {
-    setServerUrl(settings.backupServerUrl);
-  }, [settings.backupServerUrl]);
+  }, [keyboardHeight, stage]);
 
   useEffect(() => {
     let active = true;
@@ -87,8 +98,35 @@ export function GoogleAuthScreen() {
     };
   }, []);
 
-  const proceedToLockOrApp = () => {
-    if (!settings.pinEnabled && !settings.biometricEnabled) {
+  const handleLanguageChange = (lang: AppLanguage) => {
+    setDraftLang(lang);
+    void updateAppSettings({ language: lang });
+  };
+
+  const toggleCustomDay = (dow: WeekdayIndex) => {
+    setCustomExcludedDays((prev) => {
+      if (prev.includes(dow)) {
+        return prev.filter((d) => d !== dow);
+      }
+      if (prev.length >= 6) return prev;
+      return [...prev, dow].sort((a, b) => a - b);
+    });
+  };
+
+  const proceedAfterSignIn = async (restoredFromBackup: boolean) => {
+    const latestSettings = await getSettings();
+    if (!restoredFromBackup && !latestSettings.hasCompletedSetup) {
+      setDraftLang(latestSettings.language);
+      setSelectedCategoryId(latestSettings.defaultCategoryId || 'dc_100');
+      setStage('DEFAULTS_SETUP');
+      return;
+    }
+
+    if (!latestSettings.hasCompletedSetup) {
+      await updateAppSettings({ hasCompletedSetup: true });
+    }
+
+    if (!latestSettings.pinEnabled && !latestSettings.biometricEnabled) {
       setStage('LOCK_SETUP');
     } else {
       completeStartupAuth();
@@ -96,67 +134,78 @@ export function GoogleAuthScreen() {
   };
 
   const handleGoogleLogin = async () => {
-    const cleanUrl = serverUrl.trim();
-    if (!cleanUrl) {
-      Alert.alert(t.common.error, t.settings.serverUrlLabel);
-      return;
-    }
-
+    const internalUrl = (settings.backupServerUrl || 'https://vasool-book.onrender.com').trim();
     try {
       setBusy(true);
-      await updateAppSettings({ backupServerUrl: cleanUrl });
-      const outcome = await signInWithGoogle(cleanUrl);
+      setStatusLabel(t.auth.signingIn);
+      const outcome = await signInWithGoogle(internalUrl);
       if (outcome.cancelled) {
         return;
       }
 
-      // Only offer one-tap cloud restore if this phone currently has zero local data
-      const isEmptyLocal = borrowers.length === 0 && loans.length === 0;
-      if (isEmptyLocal) {
-        try {
-          const latest = await checkLatestCloudBackupSummary({
-            ...settings,
-            backupServerUrl: cleanUrl,
-            backupEmail: outcome.session.email,
-          });
-          if (latest) {
-            setFoundSnapshot(latest);
-            setStage('RESTORE_OFFER');
-            return;
-          }
-        } catch {
-          // Ignore cloud check failure; continue seamlessly
+      // Automatically fetch & restore Daily Vasool Book cloud backup if one exists
+      let restoredFromBackup = false;
+      setStatusLabel(t.auth.restoringBackupStatus);
+      try {
+        const latest = await checkLatestCloudBackupSummary({
+          ...settings,
+          backupServerUrl: internalUrl,
+          backupEmail: outcome.session.email,
+        });
+        if (latest) {
+          const restored = await restoreLatestFromMongo(
+            { ...settings, backupServerUrl: internalUrl },
+            latest._id
+          );
+          await updateAppSettings({ hasCompletedSetup: true });
+          await refreshAll();
+          restoredFromBackup = true;
+          Alert.alert(
+            t.common.success,
+            tFormat(t.auth.autoRestoredSuccess, {
+              borrowers: restored.borrowers,
+              loans: restored.loans,
+            })
+          );
         }
+      } catch (restoreErr) {
+        Alert.alert(t.common.error, (restoreErr as Error).message);
       }
 
-      proceedToLockOrApp();
+      await proceedAfterSignIn(restoredFromBackup);
     } catch (err) {
-      Alert.alert(t.common.error, (err as Error).message);
+      if (err instanceof DailyAccessBlockedError) {
+        Alert.alert(t.auth.accessDeniedTitle, t.auth.accessDeniedBody);
+      } else {
+        Alert.alert(t.common.error, (err as Error).message);
+      }
     } finally {
       setBusy(false);
+      setStatusLabel('');
     }
   };
 
-  const handleRestoreFoundBackup = async () => {
-    if (!foundSnapshot) {
-      proceedToLockOrApp();
-      return;
-    }
+  const handleSaveDefaultsAndContinue = async () => {
+    const resolvedExcluded: WeekdayIndex[] =
+      schedulePreset === 'ALL_7'
+        ? []
+        : schedulePreset === 'NO_SUN'
+          ? [0]
+          : customExcludedDays;
+
     try {
       setBusy(true);
-      const restored = await restoreLatestFromMongo(
-        { ...settings, backupServerUrl: serverUrl.trim() },
-        foundSnapshot._id
-      );
-      await refreshAll();
-      Alert.alert(
-        t.common.success,
-        tFormat(t.settings.restoreSuccess, {
-          borrowers: restored.borrowers,
-          loans: restored.loans,
-        })
-      );
-      proceedToLockOrApp();
+      await updateAppSettings({
+        language: draftLang,
+        defaultExcludedDays: resolvedExcluded,
+        defaultCategoryId: selectedCategoryId || 'dc_100',
+      });
+      if (!settings.pinEnabled && !settings.biometricEnabled) {
+        setStage('LOCK_SETUP');
+      } else {
+        await updateAppSettings({ hasCompletedSetup: true });
+        completeStartupAuth();
+      }
     } catch (err) {
       Alert.alert(t.common.error, (err as Error).message);
     } finally {
@@ -176,6 +225,7 @@ export function GoogleAuthScreen() {
         pinHash: hashed,
         pinEnabled: true,
         biometricEnabled: biometricSupported ? enableBiometric : false,
+        hasCompletedSetup: true,
       });
       completeStartupAuth();
     } catch (err) {
@@ -183,6 +233,11 @@ export function GoogleAuthScreen() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleSkipLock = async () => {
+    await updateAppSettings({ hasCompletedSetup: true });
+    completeStartupAuth();
   };
 
   return (
@@ -210,7 +265,7 @@ export function GoogleAuthScreen() {
                 styles.langChip,
                 settings.language === 'en' && styles.langChipActive,
               ]}
-              onPress={() => updateAppSettings({ language: 'en' })}
+              onPress={() => handleLanguageChange('en')}
             >
               <Text
                 style={[
@@ -226,7 +281,7 @@ export function GoogleAuthScreen() {
                 styles.langChip,
                 settings.language === 'ta' && styles.langChipActive,
               ]}
-              onPress={() => updateAppSettings({ language: 'ta' })}
+              onPress={() => handleLanguageChange('ta')}
             >
               <Text
                 style={[
@@ -243,10 +298,10 @@ export function GoogleAuthScreen() {
             <View style={styles.iconBadge}>
               <Ionicons
                 name={
-                  stage === 'LOCK_SETUP'
-                    ? 'shield-checkmark-outline'
-                    : stage === 'RESTORE_OFFER'
-                      ? 'cloud-download-outline'
+                  stage === 'DEFAULTS_SETUP'
+                    ? 'options-outline'
+                    : stage === 'LOCK_SETUP'
+                      ? 'shield-checkmark-outline'
                       : 'logo-google'
                 }
                 size={34}
@@ -280,7 +335,26 @@ export function GoogleAuthScreen() {
                   disabled={busy}
                 >
                   {busy ? (
-                    <ActivityIndicator color={COLORS.white} />
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 8,
+                        paddingHorizontal: 10,
+                      }}
+                    >
+                      <ActivityIndicator color={COLORS.white} />
+                      {Boolean(statusLabel) && (
+                        <Text
+                          style={[styles.googlePrimaryText, { flexShrink: 1 }]}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.78}
+                        >
+                          {statusLabel}
+                        </Text>
+                      )}
+                    </View>
                   ) : (
                     <>
                       <Ionicons name="logo-google" size={20} color={COLORS.white} />
@@ -290,93 +364,151 @@ export function GoogleAuthScreen() {
                     </>
                   )}
                 </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={styles.serverToggleBtn}
-                  onPress={() => setShowServerConfig((v) => !v)}
-                >
-                  <Ionicons
-                    name="server-outline"
-                    size={16}
-                    color={COLORS.textSecondary}
-                  />
-                  <Text style={styles.serverToggleText}>
-                    {t.auth.serverOptionsToggle}
-                  </Text>
-                  <Ionicons
-                    name={showServerConfig ? 'chevron-up' : 'chevron-down'}
-                    size={16}
-                    color={COLORS.textSecondary}
-                  />
-                </TouchableOpacity>
-
-                {showServerConfig && (
-                  <View style={styles.serverBox}>
-                    <Text style={styles.inputLabel}>{t.settings.serverUrlLabel}</Text>
-                    <TextInput
-                      style={styles.input}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      keyboardType="url"
-                      returnKeyType="done"
-                      value={serverUrl}
-                      onChangeText={setServerUrl}
-                      onFocus={scrollToBottomSoon}
-                      placeholder={t.settings.serverUrlPlaceholder}
-                      placeholderTextColor={COLORS.textMuted}
-                    />
-                  </View>
-                )}
-
-                <TouchableOpacity
-                  style={styles.skipLink}
-                  onPress={completeStartupAuth}
-                  disabled={busy}
-                >
-                  <Text style={styles.skipLinkText}>{t.auth.continueOffline}</Text>
-                </TouchableOpacity>
               </>
             )}
 
-            {stage === 'RESTORE_OFFER' && foundSnapshot && (
+            {stage === 'DEFAULTS_SETUP' && (
               <>
-                <Text style={styles.title}>{t.auth.restoreFoundTitle}</Text>
-                <Text style={styles.subtitle}>
-                  {tFormat(t.auth.restoreFoundBody, {
-                    date: formatTimestampDate(
-                      foundSnapshot.createdAt || foundSnapshot.clientTimestamp
-                    ),
-                    borrowers: foundSnapshot.stats?.borrowerCount ?? 0,
-                    loans: foundSnapshot.stats?.totalLoanCount ?? 0,
+                <View style={styles.stepPill}>
+                  <Text style={styles.stepPillText}>
+                    {tFormat(t.auth.setupStepBadge, { step: 1, total: 2 })}
+                  </Text>
+                </View>
+                <Text style={styles.title}>{t.auth.setupDefaultsTitle}</Text>
+                <Text style={styles.subtitle}>{t.auth.setupDefaultsSubtitle}</Text>
+
+                <Text style={styles.inputLabel}>{t.auth.setupScheduleTitle}</Text>
+                <View style={{ gap: 8, marginBottom: 12 }}>
+                  {(
+                    [
+                      { key: 'ALL_7', label: t.borrowers.scheduleAllDays },
+                      { key: 'NO_SUN', label: t.borrowers.scheduleExcludeSun },
+                      { key: 'CUSTOM', label: t.borrowers.scheduleCustomOff },
+                    ] as { key: SchedulePreset; label: string }[]
+                  ).map((opt) => {
+                    const active = schedulePreset === opt.key;
+                    return (
+                      <TouchableOpacity
+                        key={opt.key}
+                        style={[styles.optionCard, active && styles.optionCardActive]}
+                        onPress={() => setSchedulePreset(opt.key)}
+                      >
+                        <Ionicons
+                          name={active ? 'radio-button-on' : 'radio-button-off'}
+                          size={18}
+                          color={active ? COLORS.primary : COLORS.textMuted}
+                        />
+                        <Text
+                          style={[
+                            styles.optionCardText,
+                            active && styles.optionCardTextActive,
+                          ]}
+                        >
+                          {opt.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
                   })}
-                </Text>
+                </View>
+
+                {schedulePreset === 'CUSTOM' && (
+                  <View style={styles.customDaysBox}>
+                    <Text style={styles.customDaysHint}>
+                      {t.borrowers.selectScheduleHint}
+                    </Text>
+                    <View style={styles.weekdayGrid}>
+                      {WEEKDAY_INDICES.map((dow) => {
+                        const skipped = customExcludedDays.includes(dow);
+                        return (
+                          <TouchableOpacity
+                            key={dow}
+                            style={[
+                              styles.weekdayChip,
+                              skipped && styles.weekdayChipSkipped,
+                            ]}
+                            onPress={() => toggleCustomDay(dow)}
+                          >
+                            <Text
+                              style={[
+                                styles.weekdayChipText,
+                                skipped && styles.weekdayChipTextSkipped,
+                              ]}
+                            >
+                              {getWeekdayName(dow, settings.language, true)}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                )}
+
+                <Text style={styles.inputLabel}>{t.auth.setupCategoryTitle}</Text>
+                <View style={{ gap: 8, marginBottom: 16 }}>
+                  {categories.map((cat) => {
+                    const active = selectedCategoryId === cat.id;
+                    const sample = calculateDcLoanFromCategory({
+                      requestedAmount: 10000,
+                      targetDays: cat.targetDays,
+                      interestMode: cat.interestMode,
+                      interestPercent: cat.interestPercent,
+                    });
+                    return (
+                      <TouchableOpacity
+                        key={cat.id}
+                        style={[styles.schemeCard, active && styles.optionCardActive]}
+                        onPress={() => setSelectedCategoryId(cat.id)}
+                      >
+                        <View style={styles.schemeTopRow}>
+                          <Text
+                            style={[
+                              styles.optionCardText,
+                              active && styles.optionCardTextActive,
+                            ]}
+                          >
+                            {cat.name}
+                          </Text>
+                          <Ionicons
+                            name={active ? 'checkmark-circle' : 'ellipse-outline'}
+                            size={18}
+                            color={active ? COLORS.primary : COLORS.textMuted}
+                          />
+                        </View>
+                        <Text style={styles.schemeSubText}>
+                          {tFormat(t.settings.categoryPreview, {
+                            given: formatCurrency(sample.disbursedAmount, settings.currencySymbol),
+                            total: formatCurrency(sample.totalPayable, settings.currencySymbol),
+                            daily: formatCurrency(sample.dailyInstallment, settings.currencySymbol),
+                          })}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
 
                 <TouchableOpacity
                   style={styles.googlePrimaryBtn}
-                  onPress={handleRestoreFoundBackup}
+                  onPress={handleSaveDefaultsAndContinue}
                   disabled={busy}
                 >
                   {busy ? (
                     <ActivityIndicator color={COLORS.white} />
                   ) : (
                     <Text style={styles.googlePrimaryText}>
-                      {t.auth.restoreNowBtn}
+                      {t.auth.saveDefaultsContinueBtn}
                     </Text>
                   )}
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={styles.skipLink}
-                  onPress={proceedToLockOrApp}
-                  disabled={busy}
-                >
-                  <Text style={styles.skipLinkText}>{t.auth.startFreshBtn}</Text>
                 </TouchableOpacity>
               </>
             )}
 
             {stage === 'LOCK_SETUP' && (
               <>
+                <View style={styles.stepPill}>
+                  <Text style={styles.stepPillText}>
+                    {tFormat(t.auth.setupStepBadge, { step: 2, total: 2 })}
+                  </Text>
+                </View>
                 <Text style={styles.title}>{t.auth.setupLockTitle}</Text>
                 <Text style={styles.subtitle}>{t.auth.setupLockSubtitle}</Text>
 
@@ -423,7 +555,7 @@ export function GoogleAuthScreen() {
 
                 <TouchableOpacity
                   style={styles.skipLink}
-                  onPress={completeStartupAuth}
+                  onPress={handleSkipLock}
                   disabled={busy}
                 >
                   <Text style={styles.skipLinkText}>{t.auth.skipLockBtn}</Text>
@@ -492,7 +624,20 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 16,
+    marginBottom: 14,
+  },
+  stepPill: {
+    alignSelf: 'center',
+    backgroundColor: COLORS.primaryLight,
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    marginBottom: 8,
+  },
+  stepPillText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: COLORS.primary,
   },
   title: {
     fontSize: 20,
@@ -538,31 +683,90 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.white,
   },
-  serverToggleBtn: {
+  optionCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    marginTop: 16,
-    paddingVertical: 6,
-  },
-  serverToggleText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: COLORS.textSecondary,
-  },
-  serverBox: {
-    width: '100%',
-    marginTop: 8,
-    backgroundColor: COLORS.surfaceMuted,
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     borderRadius: 10,
-    padding: 10,
     borderWidth: 1,
     borderColor: COLORS.border,
+    backgroundColor: COLORS.bg,
+  },
+  optionCardActive: {
+    borderColor: COLORS.primary,
+    backgroundColor: COLORS.primaryLight,
+  },
+  optionCardText: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+  },
+  optionCardTextActive: {
+    color: COLORS.primary,
+  },
+  schemeCard: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.bg,
+  },
+  schemeTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
+  schemeSubText: {
+    fontSize: 12,
+    color: COLORS.textSecondary,
+    fontWeight: '600',
+  },
+  customDaysBox: {
+    backgroundColor: COLORS.bg,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 10,
+    marginBottom: 14,
+  },
+  customDaysHint: {
+    fontSize: 12,
+    color: COLORS.textMuted,
+    marginBottom: 8,
+  },
+  weekdayGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  weekdayChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.surface,
+  },
+  weekdayChipSkipped: {
+    backgroundColor: COLORS.warningLight,
+    borderColor: COLORS.warning,
+  },
+  weekdayChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+  },
+  weekdayChipTextSkipped: {
+    color: COLORS.warning,
   },
   inputLabel: {
-    fontSize: 12,
-    fontWeight: '600',
+    fontSize: 12.5,
+    fontWeight: '700',
     color: COLORS.textSecondary,
     marginBottom: 6,
   },
@@ -594,7 +798,7 @@ const styles = StyleSheet.create({
   },
   skipLink: {
     alignItems: 'center',
-    marginTop: 16,
+    marginTop: 14,
     paddingVertical: 8,
   },
   skipLinkText: {

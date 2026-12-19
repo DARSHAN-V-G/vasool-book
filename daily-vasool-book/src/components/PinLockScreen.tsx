@@ -7,11 +7,13 @@ import { AppText as Text } from './ScaledText';
 import { useApp } from '../context/AppContext';
 import { hashPin } from '../db/repository';
 import { COLORS } from '../theme/colors';
+import { formatDisplayUserName } from '../utils/format';
+import { UserAvatar } from './UserProfileCard';
 
 const KEYPAD = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'del'];
 
 export function PinLockScreen() {
-  const { settings, t, unlockApp } = useApp();
+  const { settings, authSession, t, unlockApp } = useApp();
   const [pin, setPin] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [biometricAvailable, setBiometricAvailable] = useState(false);
@@ -74,10 +76,33 @@ export function PinLockScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
-        <View style={styles.iconCircle}>
-          <Ionicons name="lock-closed" size={32} color={COLORS.primary} />
-        </View>
+        {authSession ? (
+          <View style={{ marginBottom: 10 }}>
+            <UserAvatar
+              name={authSession.name}
+              email={authSession.email}
+              picture={authSession.picture}
+              size={60}
+            />
+          </View>
+        ) : (
+          <View style={styles.iconCircle}>
+            <Ionicons name="lock-closed" size={32} color={COLORS.primary} />
+          </View>
+        )}
         <Text style={styles.title}>{t.lock.title}</Text>
+        {authSession && (
+          <Text
+            style={{
+              fontSize: 13.5,
+              fontWeight: '700',
+              color: COLORS.primary,
+              marginBottom: 4,
+            }}
+          >
+            {formatDisplayUserName(authSession.name, authSession.email)}
+          </Text>
+        )}
         <Text style={styles.subtitle}>
           {settings.biometricEnabled ? t.lock.subtitleBio : t.lock.subtitlePin}
         </Text>

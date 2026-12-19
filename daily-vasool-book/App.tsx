@@ -111,12 +111,12 @@ function AppShell() {
     );
   }
 
-  if (isLocked) {
-    return <PinLockScreen />;
-  }
-
   if (!startupAuthComplete) {
     return <GoogleAuthScreen />;
+  }
+
+  if (isLocked) {
+    return <PinLockScreen />;
   }
 
   return (

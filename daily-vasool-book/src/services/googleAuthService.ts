@@ -6,6 +6,7 @@ export interface GoogleAuthSession {
   token: string;
   email: string;
   name: string;
+  picture?: string;
   signedInAt: string;
 }
 
@@ -45,6 +46,14 @@ function configureGoogleSignin(): GoogleSigninLib {
   return lib;
 }
 
+export class DailyAccessBlockedError extends Error {
+  code = 'EMAIL_NOT_ALLOWED';
+  constructor(message: string) {
+    super(message);
+    this.name = 'DailyAccessBlockedError';
+  }
+}
+
 export async function getStoredAuthSession(): Promise<GoogleAuthSession | null> {
   try {
     const SecureStore = getSecureStore();
@@ -57,6 +66,7 @@ export async function getStoredAuthSession(): Promise<GoogleAuthSession | null> 
       token: String(parsed.token),
       email: String(parsed.email).trim().toLowerCase(),
       name: String(parsed.name || ''),
+      picture: String(parsed.picture || ''),
       signedInAt: String(parsed.signedInAt || ''),
     };
   } catch {
@@ -163,8 +173,22 @@ export async function signInWithGoogleAndVerifyServer(
       );
     }
 
-    const res = await postJsonWithTimeout(`${base}/api/auth/google`, { idToken });
+    const res = await postJsonWithTimeout(`${base}/api/auth/google`, {
+      idToken,
+      appType: 'daily',
+    });
     const json = await res.json();
+    if (res.status === 403 && json?.code === 'EMAIL_NOT_ALLOWED') {
+      try {
+        await GoogleSignin.signOut();
+      } catch {
+        // Ignore Google Play Services sign-out error
+      }
+      throw new DailyAccessBlockedError(
+        json.error ||
+          'Access denied: this Google email is not authorized for Daily Vasool Book.'
+      );
+    }
     if (!res.ok || !json.token || !json.user?.email) {
       throw new Error(json.error || `Google authentication failed (${res.status})`);
     }
@@ -176,6 +200,11 @@ export async function signInWithGoogleAndVerifyServer(
         json.user.name ||
           response.data.user.name ||
           response.data.user.givenName ||
+          ''
+      ).trim(),
+      picture: String(
+        json.user.picture ||
+          response.data.user.photo ||
           ''
       ).trim(),
       signedInAt: new Date().toISOString(),
@@ -209,43 +238,69 @@ export async function signInWithGoogleAndVerifyServer(
 }
 
 /**
- * If an older saved session has no display name yet, silently fetch it
- * from GET /api/auth/me and persist it to SecureStore.
+ * Verify stored Daily Vasool Book session against the server when online.
+ * Keeps local access working while offline, revoking session only when
+ * the server explicitly returns HTTP 401 or 403.
  */
-export async function refreshAuthSessionProfileIfNeeded(
-  serverUrl: string
-): Promise<GoogleAuthSession | null> {
-  const base = normalizeServerUrl(serverUrl);
-  if (!base) return null;
-
+export async function verifyDailySessionAccessOnline(serverUrl: string): Promise<{
+  status: 'ALLOWED' | 'REVOKED' | 'OFFLINE';
+  session: GoogleAuthSession | null;
+}> {
   const existing = await getStoredAuthSession();
-  if (!existing?.token || existing.name.trim()) {
-    return existing;
+  if (!existing?.token || !existing.email) {
+    return { status: 'REVOKED', session: null };
+  }
+
+  const base = normalizeServerUrl(serverUrl);
+  if (!base) {
+    return { status: 'OFFLINE', session: existing };
   }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    const res = await fetch(`${base}/api/auth/me`, {
+    const res = await fetch(`${base}/api/auth/me?appType=daily`, {
       headers: {
         Authorization: `Bearer ${existing.token}`,
       },
       signal: controller.signal,
     });
-    if (!res.ok) return null;
+    if (res.status === 401 || res.status === 403) {
+      await clearStoredAuthSession();
+      return { status: 'REVOKED', session: null };
+    }
+    if (!res.ok) {
+      return { status: 'OFFLINE', session: existing };
+    }
     const json = await res.json();
     const fetchedName = String(json?.user?.name || '').trim();
-    if (!fetchedName) return null;
-
-    const updated: GoogleAuthSession = {
-      ...existing,
-      name: fetchedName,
-    };
-    await saveStoredAuthSession(updated);
-    return updated;
+    const fetchedPicture = String(json?.user?.picture || '').trim();
+    if (
+      (fetchedName && fetchedName !== existing.name) ||
+      (fetchedPicture && fetchedPicture !== (existing.picture || ''))
+    ) {
+      const updated: GoogleAuthSession = {
+        ...existing,
+        name: fetchedName || existing.name,
+        picture: fetchedPicture || existing.picture || '',
+      };
+      await saveStoredAuthSession(updated);
+      return { status: 'ALLOWED', session: updated };
+    }
+    return { status: 'ALLOWED', session: existing };
   } catch {
-    return null;
+    return { status: 'OFFLINE', session: existing };
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Backwards-compatible wrapper used to hydrate display name when missing.
+ */
+export async function refreshAuthSessionProfileIfNeeded(
+  serverUrl: string
+): Promise<GoogleAuthSession | null> {
+  const res = await verifyDailySessionAccessOnline(serverUrl);
+  return res.session;
 }

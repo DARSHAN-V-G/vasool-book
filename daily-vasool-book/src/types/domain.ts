@@ -45,6 +45,8 @@ export interface AppSettings {
   pdfReminderEnabled: boolean;
   lastAllTimePdfAt: string | null;
   collectionsSortMode?: CollectionsSortMode;
+  hasCompletedSetup?: boolean;
+  hasSeenTour?: boolean;
 }
 
 export interface Borrower {

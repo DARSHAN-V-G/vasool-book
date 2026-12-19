@@ -36,6 +36,7 @@ export function signSessionToken(
       email: String(user.email || '').trim().toLowerCase(),
       sub: String(user.sub || ''),
       name: String(user.name || ''),
+      picture: String(user.picture || ''),
       iat: nowSec,
       exp: nowSec + ttlSeconds,
     })
@@ -71,6 +72,7 @@ export function verifySessionToken(token, secret) {
       email: String(decoded.email).trim().toLowerCase(),
       sub: String(decoded.sub || ''),
       name: String(decoded.name || ''),
+      picture: String(decoded.picture || ''),
     };
   } catch {
     return null;

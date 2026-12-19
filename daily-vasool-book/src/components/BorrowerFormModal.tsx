@@ -56,6 +56,7 @@ export function BorrowerFormModal({
   const [name, setName] = useState('');
   const [secondName, setSecondName] = useState('');
   const [phoneNumbers, setPhoneNumbers] = useState<string[]>(['']);
+  const [area, setArea] = useState('');
   const [scheduleChoice, setScheduleChoice] = useState<ScheduleChoice>('DEFAULT');
   const [customExcludedDays, setCustomExcludedDays] = useState<WeekdayIndex[]>([0]);
   const [notes, setNotes] = useState('');
@@ -68,6 +69,7 @@ export function BorrowerFormModal({
         setSecondName(editingBorrower.secondName || '');
         const parsedPhones = parsePhoneNumbers(editingBorrower.phone);
         setPhoneNumbers(parsedPhones.length > 0 ? parsedPhones : ['']);
+        setArea(editingBorrower.area || '');
         setScheduleChoice(classifyScheduleChoice(editingBorrower.excludedDays));
         setCustomExcludedDays(
           editingBorrower.excludedDays && editingBorrower.excludedDays.length > 0
@@ -79,6 +81,7 @@ export function BorrowerFormModal({
         setName('');
         setSecondName('');
         setPhoneNumbers(['']);
+        setArea('');
         setScheduleChoice('DEFAULT');
         setCustomExcludedDays(
           settings.defaultExcludedDays.length > 0
@@ -121,6 +124,7 @@ export function BorrowerFormModal({
         name,
         secondName,
         phone: serializePhoneNumbers(phoneNumbers),
+        area,
         excludedDays: resolveExcludedDaysPayload(),
         notes,
       });
@@ -227,6 +231,16 @@ export function BorrowerFormModal({
               </View>
             ))}
             <View style={{ height: 10 }} />
+
+            <Text style={styles.label}>{t.borrowers.addressLabel}</Text>
+            <TextInput
+              style={[styles.input, { minHeight: 54, textAlignVertical: 'top' }]}
+              multiline
+              value={area}
+              onChangeText={setArea}
+              placeholder={t.borrowers.addressPlaceholder}
+              placeholderTextColor={COLORS.textMuted}
+            />
 
             <Text style={styles.label}>{t.borrowers.scheduleLabel}</Text>
             <View style={styles.scheduleOptions}>

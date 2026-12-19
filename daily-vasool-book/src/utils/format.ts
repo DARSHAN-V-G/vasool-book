@@ -238,3 +238,34 @@ export function formatCollectionSchedule(
   }
   return baseLabel;
 }
+
+export function formatDisplayUserName(
+  name?: string | null,
+  email?: string | null
+): string {
+  const cleanName = (name || '').trim();
+  if (cleanName) return cleanName;
+
+  const localPart = (email || '').trim().split('@')[0] || '';
+  if (!localPart) return 'Daily Vasool User';
+
+  const words = localPart
+    .split(/[._-]+/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase());
+
+  return words.length > 0 ? words.join(' ') : 'Daily Vasool User';
+}
+
+export function getUserInitials(displayName: string): string {
+  const words = (displayName || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0) return 'U';
+  if (words.length === 1) {
+    return words[0].slice(0, 2).toUpperCase();
+  }
+  return (words[0].charAt(0) + words[words.length - 1].charAt(0)).toUpperCase();
+}

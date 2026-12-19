@@ -8,16 +8,19 @@ import {
   View,
 } from 'react-native';
 import { AppText as Text } from '../components/ScaledText';
+import { AppTourModal } from '../components/AppTourModal';
 import { BorrowerFormModal } from '../components/BorrowerFormModal';
 import { DayActivitySections } from '../components/DayActivitySections';
 import { NewLoanModal } from '../components/NewLoanModal';
 import { PdfExportModal } from '../components/PdfExportModal';
 import { PeriodMetricsCard } from '../components/PeriodMetricsCard';
+import { UserAvatar } from '../components/UserProfileCard';
 import { useApp } from '../context/AppContext';
 import { tFormat } from '../i18n';
 import { COLORS } from '../theme/colors';
 import {
   formatCurrency,
+  formatDisplayUserName,
   getWeekdayName,
   isoToDmy,
   toIsoDate,
@@ -39,12 +42,21 @@ export function DashboardScreen() {
     transactions,
     pendingOpenPdfExport,
     clearPendingOpenPdfExport,
+    updateAppSettings,
   } = useApp();
   const navigation = useNavigation<any>();
   const [showNewLoan, setShowNewLoan] = useState(false);
   const [showAddBorrower, setShowAddBorrower] = useState(false);
   const [showPdfModal, setShowPdfModal] = useState(false);
   const [summaryMode, setSummaryMode] = useState<'TODAY' | 'WEEK'>('TODAY');
+  const [tourDismissedLocally, setTourDismissedLocally] = useState(false);
+
+  const showFirstTimeTour = !settings.hasSeenTour && !tourDismissedLocally;
+
+  const handleCloseTour = () => {
+    setTourDismissedLocally(true);
+    void updateAppSettings({ hasSeenTour: true });
+  };
 
   useEffect(() => {
     if (pendingOpenPdfExport) {
@@ -70,7 +82,8 @@ export function DashboardScreen() {
 
   const todayDow = new Date().getDay() as WeekdayIndex;
   const todayIso = toIsoDate();
-  const signedInUserName = (authSession?.name || '').trim();
+  const userEmail = (authSession?.email || settings.backupEmail || '').trim();
+  const displayUserName = formatDisplayUserName(authSession?.name, userEmail);
   const todaySummary = useMemo(
     () =>
       computeTodaySummaryCard(loans, transactions, todayIso, settings.language),
@@ -86,23 +99,27 @@ export function DashboardScreen() {
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <View style={styles.heroCard}>
-        {signedInUserName ? (
-          <View style={styles.heroTopRow}>
-            <View style={styles.heroUserWrap}>
-              <Ionicons name="person-circle-outline" size={16} color="#E0F4FE" />
-              <Text style={styles.heroUserGreeting} numberOfLines={1}>
-                {tFormat(t.dashboard.welcomeUser, { name: signedInUserName })}
-              </Text>
-            </View>
-            <Text style={styles.heroDayLabel}>
-              {isoToDmy(todayIso, '/')} · {getWeekdayName(todayDow, settings.language)}
+        <View style={styles.heroTopRow}>
+          <TouchableOpacity
+            style={styles.heroUserWrap}
+            onPress={() => navigation.navigate('SettingsTab')}
+            activeOpacity={0.8}
+          >
+            <UserAvatar
+              name={authSession?.name}
+              email={userEmail}
+              picture={authSession?.picture}
+              size={28}
+              lightOnDark
+            />
+            <Text style={styles.heroUserGreeting} numberOfLines={1}>
+              {tFormat(t.dashboard.welcomeUser, { name: displayUserName })}
             </Text>
-          </View>
-        ) : (
-          <Text style={styles.heroGreeting}>
-            {isoToDmy(todayIso, '/')} · {getWeekdayName(todayDow, settings.language)}
+          </TouchableOpacity>
+          <Text style={styles.heroDayLabel}>
+            {isoToDmy(todayIso, '/')} · {getWeekdayName(todayDow, settings.language, true)}
           </Text>
-        )}
+        </View>
         <View style={styles.heroRow}>
           <View style={styles.heroCol}>
             <Text style={styles.heroSubLabel}>{t.dashboard.collectedToday}</Text>
@@ -281,6 +298,10 @@ export function DashboardScreen() {
       <PdfExportModal
         visible={showPdfModal}
         onClose={() => setShowPdfModal(false)}
+      />
+      <AppTourModal
+        visible={showFirstTimeTour}
+        onClose={handleCloseTour}
       />
     </ScrollView>
   );
