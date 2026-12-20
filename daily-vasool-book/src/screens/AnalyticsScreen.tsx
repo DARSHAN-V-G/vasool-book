@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ScrollView,
   StyleSheet,
@@ -12,6 +12,7 @@ import { CalendarPickerModal } from '../components/CalendarPickerModal';
 import { DayActivitySections } from '../components/DayActivitySections';
 import { PeriodMetricsCard } from '../components/PeriodMetricsCard';
 import { useApp } from '../context/AppContext';
+import { TourTarget, useTour } from '../context/TourContext';
 import { tFormat } from '../i18n';
 import { COLORS } from '../theme/colors';
 import {
@@ -33,13 +34,19 @@ import {
 
 export function AnalyticsScreen() {
   const { settings, t, borrowers, loans, transactions } = useApp();
+  const { registerScrollView, setTabScrollY } = useTour();
   const navigation = useNavigation<any>();
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const [granularity, setGranularity] = useState<AnalyticsGranularity>('MONTH');
   const [offset, setOffset] = useState(0);
   const [selectedDailyIso, setSelectedDailyIso] = useState(() => toIsoDate());
   const [calendarVisible, setCalendarVisible] = useState(false);
   const [periodPickerVisible, setPeriodPickerVisible] = useState(false);
   const todayIso = toIsoDate();
+
+  useEffect(() => {
+    return registerScrollView('AnalyticsTab', scrollRef);
+  }, [registerScrollView]);
 
   const handleGranularityChange = (next: AnalyticsGranularity) => {
     setGranularity(next);
@@ -126,32 +133,40 @@ export function AnalyticsScreen() {
   );
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.granularityRow}
-      >
-        {granularityOptions.map((opt) => {
-          const active = granularity === opt.key;
-          return (
-            <TouchableOpacity
-              key={opt.key}
-              style={[styles.granBtn, active && styles.granBtnActive]}
-              onPress={() => handleGranularityChange(opt.key)}
-            >
-              <Text
-                style={[styles.granText, active && styles.granTextActive]}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.78}
+    <ScrollView
+      ref={scrollRef}
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      onScroll={(e) => setTabScrollY('AnalyticsTab', e.nativeEvent.contentOffset.y)}
+      scrollEventThrottle={16}
+    >
+      <TourTarget id="analytics_granularity_bar">
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.granularityRow}
+        >
+          {granularityOptions.map((opt) => {
+            const active = granularity === opt.key;
+            return (
+              <TouchableOpacity
+                key={opt.key}
+                style={[styles.granBtn, active && styles.granBtnActive]}
+                onPress={() => handleGranularityChange(opt.key)}
               >
-                {opt.label}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </ScrollView>
+                <Text
+                  style={[styles.granText, active && styles.granTextActive]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.78}
+                >
+                  {opt.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+      </TourTarget>
 
       {granularity === 'DAILY' ? (
         <>
@@ -191,14 +206,14 @@ export function AnalyticsScreen() {
               principal: t.analytics.totalGiven,
               profit: t.analytics.analyticsProfit,
               receivable: t.analytics.analyticsReceivable,
-              upfrontCut: t.analytics.analyticsUpfrontCut,
+              cashGiven: t.analytics.analyticsUpfrontCut,
               collected: t.analytics.totalReturned,
             }}
             values={{
               principal: dailyStats.totalGiven,
               profit: dailyStats.issuedProfit,
               receivable: dailyStats.totalReceivable,
-              upfrontCut: dailyStats.totalUpfrontCut,
+              cashGiven: dailyStats.totalDisbursed,
               collected: dailyStats.totalCollected,
             }}
           />
@@ -299,14 +314,14 @@ export function AnalyticsScreen() {
           principal: t.analytics.totalGiven,
           profit: t.analytics.analyticsProfit,
           receivable: t.analytics.analyticsReceivable,
-          upfrontCut: t.analytics.analyticsUpfrontCut,
+          cashGiven: t.analytics.analyticsUpfrontCut,
           collected: t.analytics.totalReturned,
         }}
         values={{
           principal: stats.totalGiven,
           profit: stats.issuedProfit,
           receivable: stats.totalReceivable,
-          upfrontCut: stats.totalUpfrontCut,
+          cashGiven: stats.totalDisbursed,
           collected: stats.totalReturned,
         }}
       />

@@ -15,7 +15,12 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppText as Text, AppTextInput as TextInput } from '../components/ScaledText';
 import { useApp } from '../context/AppContext';
-import { getSettings, hashPin } from '../db/repository';
+import {
+  getSettings,
+  hashPin,
+  listBorrowers,
+  listLoans,
+} from '../db/repository';
 import { useAndroidKeyboardHeight } from '../hooks/useAndroidKeyboardHeight';
 import { tFormat } from '../i18n';
 import {
@@ -23,18 +28,17 @@ import {
   restoreLatestFromMongo,
 } from '../services/backupService';
 import { DailyAccessBlockedError } from '../services/googleAuthService';
+import { runDeltaSync } from '../services/syncService';
 import { COLORS } from '../theme/colors';
 import { AppLanguage, WeekdayIndex } from '../types/domain';
-import { formatCurrency, getWeekdayName, WEEKDAY_INDICES } from '../utils/format';
-import { calculateDcLoanFromCategory } from '../utils/loanMath';
+import { getAutoDeviceName } from '../utils/deviceInfo';
 
 type OnboardingStage = 'GOOGLE_SIGN_IN' | 'DEFAULTS_SETUP' | 'LOCK_SETUP';
-type SchedulePreset = 'ALL_7' | 'NO_SUN' | 'CUSTOM';
+type SchedulePreset = 'ALL_7' | 'NO_SUN';
 
 export function GoogleAuthScreen() {
   const {
     settings,
-    categories,
     t,
     signInWithGoogle,
     updateAppSettings,
@@ -48,17 +52,8 @@ export function GoogleAuthScreen() {
 
   // First-login defaults wizard state
   const [draftLang, setDraftLang] = useState<AppLanguage>(settings.language);
-  const [schedulePreset, setSchedulePreset] = useState<SchedulePreset>(() => {
-    if (settings.defaultExcludedDays.length === 1 && settings.defaultExcludedDays[0] === 0) {
-      return 'NO_SUN';
-    }
-    return settings.defaultExcludedDays.length > 0 ? 'CUSTOM' : 'ALL_7';
-  });
-  const [customExcludedDays, setCustomExcludedDays] = useState<WeekdayIndex[]>(
-    settings.defaultExcludedDays.length > 0 ? settings.defaultExcludedDays : [0]
-  );
-  const [selectedCategoryId, setSelectedCategoryId] = useState<string>(
-    settings.defaultCategoryId || 'dc_100'
+  const [schedulePreset, setSchedulePreset] = useState<SchedulePreset>(() =>
+    settings.defaultExcludedDays.length > 0 ? 'NO_SUN' : 'ALL_7'
   );
 
   // Lock setup state
@@ -103,21 +98,10 @@ export function GoogleAuthScreen() {
     void updateAppSettings({ language: lang });
   };
 
-  const toggleCustomDay = (dow: WeekdayIndex) => {
-    setCustomExcludedDays((prev) => {
-      if (prev.includes(dow)) {
-        return prev.filter((d) => d !== dow);
-      }
-      if (prev.length >= 6) return prev;
-      return [...prev, dow].sort((a, b) => a - b);
-    });
-  };
-
   const proceedAfterSignIn = async (restoredFromBackup: boolean) => {
     const latestSettings = await getSettings();
     if (!restoredFromBackup && !latestSettings.hasCompletedSetup) {
       setDraftLang(latestSettings.language);
-      setSelectedCategoryId(latestSettings.defaultCategoryId || 'dc_100');
       setStage('DEFAULTS_SETUP');
       return;
     }
@@ -143,30 +127,53 @@ export function GoogleAuthScreen() {
         return;
       }
 
-      // Automatically fetch & restore Daily Vasool Book cloud backup if one exists
+      // Sync live delta records first (if another phone already synced), else fall back to latest snapshot backup.
       let restoredFromBackup = false;
       setStatusLabel(t.auth.restoringBackupStatus);
       try {
-        const latest = await checkLatestCloudBackupSummary({
-          ...settings,
-          backupServerUrl: internalUrl,
+        await updateAppSettings({
+          deviceName: getAutoDeviceName(),
           backupEmail: outcome.session.email,
         });
-        if (latest) {
-          const restored = await restoreLatestFromMongo(
-            { ...settings, backupServerUrl: internalUrl },
-            latest._id
-          );
+
+        const deltaResult = await runDeltaSync('login');
+        if (deltaResult.ok && deltaResult.appliedCount > 0) {
           await updateAppSettings({ hasCompletedSetup: true });
           await refreshAll();
+          const [syncedBorrowers, syncedLoans] = await Promise.all([
+            listBorrowers(),
+            listLoans(),
+          ]);
           restoredFromBackup = true;
           Alert.alert(
             t.common.success,
             tFormat(t.auth.autoRestoredSuccess, {
-              borrowers: restored.borrowers,
-              loans: restored.loans,
+              borrowers: syncedBorrowers.length,
+              loans: syncedLoans.length,
             })
           );
+        } else if (deltaResult.latestSeq === 0) {
+          const latest = await checkLatestCloudBackupSummary({
+            ...settings,
+            backupServerUrl: internalUrl,
+            backupEmail: outcome.session.email,
+          });
+          if (latest) {
+            const restored = await restoreLatestFromMongo(
+              { ...settings, backupServerUrl: internalUrl },
+              latest._id
+            );
+            await updateAppSettings({ hasCompletedSetup: true });
+            await refreshAll();
+            restoredFromBackup = true;
+            Alert.alert(
+              t.common.success,
+              tFormat(t.auth.autoRestoredSuccess, {
+                borrowers: restored.borrowers,
+                loans: restored.loans,
+              })
+            );
+          }
         }
       } catch (restoreErr) {
         Alert.alert(t.common.error, (restoreErr as Error).message);
@@ -187,18 +194,14 @@ export function GoogleAuthScreen() {
 
   const handleSaveDefaultsAndContinue = async () => {
     const resolvedExcluded: WeekdayIndex[] =
-      schedulePreset === 'ALL_7'
-        ? []
-        : schedulePreset === 'NO_SUN'
-          ? [0]
-          : customExcludedDays;
+      schedulePreset === 'NO_SUN' ? [0] : [];
 
     try {
       setBusy(true);
       await updateAppSettings({
         language: draftLang,
         defaultExcludedDays: resolvedExcluded,
-        defaultCategoryId: selectedCategoryId || 'dc_100',
+        defaultCategoryId: 'dc_100',
       });
       if (!settings.pinEnabled && !settings.biometricEnabled) {
         setStage('LOCK_SETUP');
@@ -383,7 +386,6 @@ export function GoogleAuthScreen() {
                     [
                       { key: 'ALL_7', label: t.borrowers.scheduleAllDays },
                       { key: 'NO_SUN', label: t.borrowers.scheduleExcludeSun },
-                      { key: 'CUSTOM', label: t.borrowers.scheduleCustomOff },
                     ] as { key: SchedulePreset; label: string }[]
                   ).map((opt) => {
                     const active = schedulePreset === opt.key;
@@ -405,81 +407,6 @@ export function GoogleAuthScreen() {
                           ]}
                         >
                           {opt.label}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-
-                {schedulePreset === 'CUSTOM' && (
-                  <View style={styles.customDaysBox}>
-                    <Text style={styles.customDaysHint}>
-                      {t.borrowers.selectScheduleHint}
-                    </Text>
-                    <View style={styles.weekdayGrid}>
-                      {WEEKDAY_INDICES.map((dow) => {
-                        const skipped = customExcludedDays.includes(dow);
-                        return (
-                          <TouchableOpacity
-                            key={dow}
-                            style={[
-                              styles.weekdayChip,
-                              skipped && styles.weekdayChipSkipped,
-                            ]}
-                            onPress={() => toggleCustomDay(dow)}
-                          >
-                            <Text
-                              style={[
-                                styles.weekdayChipText,
-                                skipped && styles.weekdayChipTextSkipped,
-                              ]}
-                            >
-                              {getWeekdayName(dow, settings.language, true)}
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
-                  </View>
-                )}
-
-                <Text style={styles.inputLabel}>{t.auth.setupCategoryTitle}</Text>
-                <View style={{ gap: 8, marginBottom: 16 }}>
-                  {categories.map((cat) => {
-                    const active = selectedCategoryId === cat.id;
-                    const sample = calculateDcLoanFromCategory({
-                      requestedAmount: 10000,
-                      targetDays: cat.targetDays,
-                      interestMode: cat.interestMode,
-                      interestPercent: cat.interestPercent,
-                    });
-                    return (
-                      <TouchableOpacity
-                        key={cat.id}
-                        style={[styles.schemeCard, active && styles.optionCardActive]}
-                        onPress={() => setSelectedCategoryId(cat.id)}
-                      >
-                        <View style={styles.schemeTopRow}>
-                          <Text
-                            style={[
-                              styles.optionCardText,
-                              active && styles.optionCardTextActive,
-                            ]}
-                          >
-                            {cat.name}
-                          </Text>
-                          <Ionicons
-                            name={active ? 'checkmark-circle' : 'ellipse-outline'}
-                            size={18}
-                            color={active ? COLORS.primary : COLORS.textMuted}
-                          />
-                        </View>
-                        <Text style={styles.schemeSubText}>
-                          {tFormat(t.settings.categoryPreview, {
-                            given: formatCurrency(sample.disbursedAmount, settings.currencySymbol),
-                            total: formatCurrency(sample.totalPayable, settings.currencySymbol),
-                            daily: formatCurrency(sample.dailyInstallment, settings.currencySymbol),
-                          })}
                         </Text>
                       </TouchableOpacity>
                     );
@@ -706,63 +633,6 @@ const styles = StyleSheet.create({
   },
   optionCardTextActive: {
     color: COLORS.primary,
-  },
-  schemeCard: {
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: COLORS.bg,
-  },
-  schemeTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 4,
-  },
-  schemeSubText: {
-    fontSize: 12,
-    color: COLORS.textSecondary,
-    fontWeight: '600',
-  },
-  customDaysBox: {
-    backgroundColor: COLORS.bg,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: 10,
-    marginBottom: 14,
-  },
-  customDaysHint: {
-    fontSize: 12,
-    color: COLORS.textMuted,
-    marginBottom: 8,
-  },
-  weekdayGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  weekdayChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: COLORS.surface,
-  },
-  weekdayChipSkipped: {
-    backgroundColor: COLORS.warningLight,
-    borderColor: COLORS.warning,
-  },
-  weekdayChipText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.textSecondary,
-  },
-  weekdayChipTextSkipped: {
-    color: COLORS.warning,
   },
   inputLabel: {
     fontSize: 12.5,

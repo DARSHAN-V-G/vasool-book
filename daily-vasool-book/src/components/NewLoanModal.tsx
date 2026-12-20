@@ -554,10 +554,6 @@ export function NewLoanModal({
                 >
                   {categories.map((cat) => {
                     const active = activeCategory?.id === cat.id;
-                    const modeTag =
-                      cat.interestMode === 'UPFRONT_DEDUCT'
-                        ? tFormat(t.newLoanModal.modeUpfrontTag, { pct: cat.interestPercent })
-                        : tFormat(t.newLoanModal.modeAddonTag, { pct: cat.interestPercent });
                     return (
                       <TouchableOpacity
                         key={cat.id}
@@ -572,20 +568,47 @@ export function NewLoanModal({
                         >
                           {cat.name}
                         </Text>
-                        <Text
-                          style={[
-                            styles.catChipSub,
-                            active && styles.catChipTextActive,
-                          ]}
-                        >
-                          {modeTag}
-                        </Text>
                       </TouchableOpacity>
                     );
                   })}
                 </ScrollView>
               </>
             )}
+
+            <View style={styles.twoCol}>
+              <View style={styles.col}>
+                <Text style={styles.fieldLabel}>{t.newLoanModal.startDateLabel}</Text>
+                <TouchableOpacity
+                  style={styles.dateSelectorBtn}
+                  onPress={() => setDatePickerVisible(true)}
+                  activeOpacity={0.75}
+                >
+                  <View style={styles.dateSelectorLeft}>
+                    <Ionicons
+                      name="calendar-outline"
+                      size={16}
+                      color={COLORS.primary}
+                    />
+                    <Text style={styles.dateSelectorText}>{startDate}</Text>
+                  </View>
+                  <Ionicons
+                    name="chevron-down"
+                    size={16}
+                    color={COLORS.textMuted}
+                  />
+                </TouchableOpacity>
+              </View>
+              <View style={styles.col}>
+                <Text style={styles.fieldLabel}>{t.newLoanModal.notesLabel}</Text>
+                <TextInput
+                  style={styles.input}
+                  value={notes}
+                  onChangeText={setNotes}
+                  placeholder={t.newLoanModal.notesPlaceholder}
+                  placeholderTextColor={COLORS.textMuted}
+                />
+              </View>
+            </View>
 
             <Text style={styles.fieldLabel}>
               {loanType === 'DAILY'
@@ -784,41 +807,6 @@ export function NewLoanModal({
                 })}
               </View>
             )}
-
-            <View style={styles.twoCol}>
-              <View style={styles.col}>
-                <Text style={styles.fieldLabel}>{t.newLoanModal.startDateLabel}</Text>
-                <TouchableOpacity
-                  style={styles.dateSelectorBtn}
-                  onPress={() => setDatePickerVisible(true)}
-                  activeOpacity={0.75}
-                >
-                  <View style={styles.dateSelectorLeft}>
-                    <Ionicons
-                      name="calendar-outline"
-                      size={16}
-                      color={COLORS.primary}
-                    />
-                    <Text style={styles.dateSelectorText}>{startDate}</Text>
-                  </View>
-                  <Ionicons
-                    name="chevron-down"
-                    size={16}
-                    color={COLORS.textMuted}
-                  />
-                </TouchableOpacity>
-              </View>
-              <View style={styles.col}>
-                <Text style={styles.fieldLabel}>{t.newLoanModal.notesLabel}</Text>
-                <TextInput
-                  style={styles.input}
-                  value={notes}
-                  onChangeText={setNotes}
-                  placeholder={t.newLoanModal.notesPlaceholder}
-                  placeholderTextColor={COLORS.textMuted}
-                />
-              </View>
-            </View>
 
             <View style={styles.summaryCard}>
               <Text style={styles.summaryTitle}>{t.newLoanModal.summaryTitle}</Text>

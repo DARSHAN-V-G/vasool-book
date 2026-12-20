@@ -1,4 +1,4 @@
-import { runAutoBackupIfNeeded } from './backupService';
+import { runDeltaSync } from './syncService';
 
 export const BACKGROUND_BACKUP_TASK = 'DAILY_VASOOL_BACKGROUND_BACKUP';
 export const AUTO_BACKUP_INTERVAL_MINUTES = 15;
@@ -32,7 +32,7 @@ try {
   if (TaskManager && !TaskManager.isTaskDefined(BACKGROUND_BACKUP_TASK)) {
     TaskManager.defineTask(BACKGROUND_BACKUP_TASK, async () => {
       const BackgroundTask = getBackgroundTask();
-      const result = await runAutoBackupIfNeeded('Auto-backup (background 15m)');
+      const result = await runDeltaSync('background');
       if (!BackgroundTask) return;
       if (result.reason === 'error') {
         return BackgroundTask.BackgroundTaskResult.Failed;

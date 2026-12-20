@@ -147,7 +147,7 @@ function getPdfLabels(language: AppLanguage): PdfLabels {
       kpiBorrowers: 'கடன் பெற்றவர்கள்',
       kpiBorrowersSub: (daily, monthly) => `நடப்பு தினசரி: ${daily} · நடப்பு மாதம்: ${monthly}`,
       kpiActiveAdappu: 'நடப்பு அடப்பு',
-      kpiActiveAdappuSub: (magimai, cashHanded) => `மகிமை: ${magimai} · கையில் கொடுத்தது: ${cashHanded}`,
+      kpiActiveAdappuSub: (magimai, cashHanded) => `வட்டி கழிவு: ${magimai} · கையில் கொடுத்தது: ${cashHanded}`,
       kpiPeriodAdappu: (label) => `கொடுத்த அடப்பு (${label})`,
       kpiYetToReceive: 'பட்டி பாக்கி',
       kpiYetToReceiveSub: (daily, monthlyPrincipal, monthlyInt) =>
@@ -232,7 +232,7 @@ function getPdfLabels(language: AppLanguage): PdfLabels {
     kpiBorrowers: 'Borrowers',
     kpiBorrowersSub: (daily, monthly) => `Active Daily: ${daily} · Active Monthly: ${monthly}`,
     kpiActiveAdappu: 'Active Adappu',
-    kpiActiveAdappuSub: (magimai, cashHanded) => `Upfront Cut: ${magimai} · Cash Handed: ${cashHanded}`,
+    kpiActiveAdappuSub: (magimai, cashHanded) => `Interest Deducted: ${magimai} · Cash Handed: ${cashHanded}`,
     kpiPeriodAdappu: (label) => `Adappu (${label})`,
     kpiYetToReceive: 'Yet to Receive',
     kpiYetToReceiveSub: (daily, monthlyPrincipal, monthlyInt) =>
@@ -1440,7 +1440,7 @@ export function buildBackupReportHtml(input: PdfReportInput): string {
         <th class="num">${escapeHtml(t.collections.summaryColReceivable)}</th>
         <th class="num">${escapeHtml(t.collections.summaryColReceived)}</th>
         <th class="num">${escapeHtml(t.collections.summaryColYetToReceive)}</th>
-        <th class="num">${escapeHtml(t.loanDetail.upfrontCut)}</th>
+        <th class="num">${escapeHtml(t.newLoanModal.summaryUpfront)}</th>
       </tr>
     </thead>
     <tbody>

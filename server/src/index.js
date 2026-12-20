@@ -6,6 +6,7 @@ import { createApp } from './app.js';
 import { connectDatabase } from './config/db.js';
 import { createMongoAllowlistRepository } from './services/allowlistRepository.js';
 import { createMongoBackupRepository } from './services/backupRepository.js';
+import { createMongoSyncRepository } from './services/syncRepository.js';
 
 const PORT = Number(process.env.PORT || 4000);
 const MONGODB_URI = process.env.MONGODB_URI;
@@ -41,9 +42,11 @@ async function start() {
   }
 
   const repository = createMongoBackupRepository(MAX_SNAPSHOTS_PER_DEVICE);
+  const syncRepository = createMongoSyncRepository();
   const allowlistRepository = createMongoAllowlistRepository(DAILY_ALLOWED_EMAILS);
   const app = createApp({
     repository,
+    syncRepository,
     allowlistRepository,
     googleClientId: GOOGLE_CLIENT_ID,
     tokenSecret: AUTH_TOKEN_SECRET,

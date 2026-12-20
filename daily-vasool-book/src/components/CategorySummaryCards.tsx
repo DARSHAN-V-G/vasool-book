@@ -132,7 +132,7 @@ export function CategorySummaryCards({
       {showCut && (
         <View style={[styles.metricsRow, styles.secondRow]}>
           <View style={styles.metricCol}>
-            <Text style={styles.metricLbl}>{t.loanDetail.upfrontCut}</Text>
+            <Text style={styles.metricLbl}>{t.newLoanModal.summaryUpfront}</Text>
             <Text
               style={[styles.metricVal, { color: COLORS.warning }]}
               numberOfLines={1}
@@ -175,7 +175,7 @@ export function CategorySummaryCards({
               <View style={styles.modeTag}>
                 <Text style={styles.modeTagText}>
                   {row.interestMode === 'UPFRONT_DEDUCT'
-                    ? t.loanDetail.upfrontCut
+                    ? t.newLoanModal.summaryUpfront
                     : t.collections.summaryColInterest}
                 </Text>
               </View>

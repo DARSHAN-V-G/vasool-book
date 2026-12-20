@@ -8,6 +8,8 @@ import {
 
 export const PDF_NOTIFICATION_CHANNEL_ID = 'daily-vasool-pdf-backup-reminder';
 export const PDF_NOTIFICATION_KIND = 'ALL_TIME_PDF_REMINDER';
+export const SYNC_NOTIFICATION_CHANNEL_ID = 'daily-vasool-multi-device-sync';
+export const SYNC_NOTIFICATION_KIND = 'MULTI_DEVICE_SYNC';
 
 let handlerConfigured = false;
 
@@ -147,4 +149,66 @@ export function isPdfBackupNotificationResponse(
   response: Notifications.NotificationResponse | null | undefined
 ): boolean {
   return response?.notification?.request?.content?.data?.kind === PDF_NOTIFICATION_KIND;
+}
+
+export async function sendDataSyncedNotification(params: {
+  deviceNames: string[];
+  changeCount: number;
+  language: AppSettings['language'];
+}): Promise<boolean> {
+  if (params.changeCount <= 0) return false;
+  try {
+    configurePdfNotificationHandler();
+    if (Platform.OS === 'android') {
+      await Notifications.setNotificationChannelAsync(SYNC_NOTIFICATION_CHANNEL_ID, {
+        name:
+          params.language === 'ta'
+            ? 'சாதன ஒத்திசைவு அறிவிப்புகள்'
+            : 'Device Sync Updates',
+        importance: Notifications.AndroidImportance.DEFAULT,
+        sound: 'default',
+      });
+    }
+    const granted = await ensurePdfNotificationPermission(false);
+    if (!granted) return false;
+
+    const cleanNames = params.deviceNames
+      .map((n) => n.trim())
+      .filter((n, idx, arr) => n.length > 0 && arr.indexOf(n) === idx);
+    const deviceLabel = cleanNames.join(', ');
+    const isTamil = params.language === 'ta';
+
+    const title = isTamil
+      ? 'மற்றொரு சாதனத்திலிருந்து தரவு ஒத்திசைவு'
+      : 'Data Synced From Another Device';
+    const body = isTamil
+      ? deviceLabel
+        ? `${deviceLabel} சாதனத்திலிருந்து ${params.changeCount} மாற்றங்கள் ஒத்திசைக்கப்பட்டன.`
+        : `மற்றொரு சாதனத்திலிருந்து ${params.changeCount} மாற்றங்கள் ஒத்திசைக்கப்பட்டன.`
+      : deviceLabel
+      ? `Synced ${params.changeCount} update(s) from ${deviceLabel}.`
+      : `Synced ${params.changeCount} update(s) from another device.`;
+
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title,
+        body,
+        sound: 'default',
+        data: {
+          kind: SYNC_NOTIFICATION_KIND,
+          deviceNames: cleanNames,
+          changeCount: params.changeCount,
+        },
+      },
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+        seconds: 1,
+        repeats: false,
+        channelId: SYNC_NOTIFICATION_CHANNEL_ID,
+      },
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }

@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
   backup_email TEXT NOT NULL DEFAULT '',
   sync_secret TEXT NOT NULL DEFAULT '',
   device_id TEXT NOT NULL DEFAULT 'default-daily-vasool',
+  device_name TEXT NOT NULL DEFAULT '',
+  last_synced_seq INTEGER NOT NULL DEFAULT 0,
+  sync_epoch INTEGER NOT NULL DEFAULT 1,
   last_backup_at TEXT,
   last_local_change_at TEXT,
   pdf_reminder_enabled INTEGER NOT NULL DEFAULT 1,
@@ -148,4 +151,18 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 
 CREATE INDEX IF NOT EXISTS idx_audit_loan_created ON audit_logs(loan_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS sync_outbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  mutation_id TEXT NOT NULL UNIQUE,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_outbox_id ON sync_outbox(id ASC);
 `;

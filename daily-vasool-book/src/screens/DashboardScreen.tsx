@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
-import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ScrollView,
   StyleSheet,
@@ -8,7 +8,6 @@ import {
   View,
 } from 'react-native';
 import { AppText as Text } from '../components/ScaledText';
-import { AppTourModal } from '../components/AppTourModal';
 import { BorrowerFormModal } from '../components/BorrowerFormModal';
 import { DayActivitySections } from '../components/DayActivitySections';
 import { NewLoanModal } from '../components/NewLoanModal';
@@ -16,6 +15,7 @@ import { PdfExportModal } from '../components/PdfExportModal';
 import { PeriodMetricsCard } from '../components/PeriodMetricsCard';
 import { UserAvatar } from '../components/UserProfileCard';
 import { useApp } from '../context/AppContext';
+import { TourTarget, useTour } from '../context/TourContext';
 import { tFormat } from '../i18n';
 import { COLORS } from '../theme/colors';
 import {
@@ -44,19 +44,35 @@ export function DashboardScreen() {
     clearPendingOpenPdfExport,
     updateAppSettings,
   } = useApp();
+  const {
+    startTour,
+    registerScrollView,
+    setTabScrollY,
+    notifyTargetPressed,
+    notifyModalClosed,
+  } = useTour();
   const navigation = useNavigation<any>();
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const [showNewLoan, setShowNewLoan] = useState(false);
   const [showAddBorrower, setShowAddBorrower] = useState(false);
   const [showPdfModal, setShowPdfModal] = useState(false);
   const [summaryMode, setSummaryMode] = useState<'TODAY' | 'WEEK'>('TODAY');
-  const [tourDismissedLocally, setTourDismissedLocally] = useState(false);
+  const tourTriggeredRef = useRef(false);
 
-  const showFirstTimeTour = !settings.hasSeenTour && !tourDismissedLocally;
+  useEffect(() => {
+    return registerScrollView('DashboardTab', scrollRef);
+  }, [registerScrollView]);
 
-  const handleCloseTour = () => {
-    setTourDismissedLocally(true);
-    void updateAppSettings({ hasSeenTour: true });
-  };
+  useEffect(() => {
+    if (!settings.hasSeenTour && !tourTriggeredRef.current) {
+      tourTriggeredRef.current = true;
+      const timer = setTimeout(() => {
+        void updateAppSettings({ hasSeenTour: true });
+        startTour();
+      }, 350);
+      return () => clearTimeout(timer);
+    }
+  }, [settings.hasSeenTour, startTour, updateAppSettings]);
 
   useEffect(() => {
     if (pendingOpenPdfExport) {
@@ -68,17 +84,22 @@ export function DashboardScreen() {
   useLayoutEffect(() => {
     navigation.setOptions({
       headerRight: () => (
-        <TouchableOpacity
-          style={styles.headerPdfBtn}
-          onPress={() => setShowPdfModal(true)}
-          activeOpacity={0.75}
-        >
-          <Ionicons name="document-text-outline" size={16} color={COLORS.primary} />
-          <Text style={styles.headerPdfText}>PDF</Text>
-        </TouchableOpacity>
+        <TourTarget id="home_pdf_btn" style={{ marginRight: 14 }}>
+          <TouchableOpacity
+            style={styles.headerPdfBtn}
+            onPress={() => {
+              notifyTargetPressed('home_pdf_btn');
+              setShowPdfModal(true);
+            }}
+            activeOpacity={0.75}
+          >
+            <Ionicons name="document-text-outline" size={16} color={COLORS.primary} />
+            <Text style={styles.headerPdfText}>PDF</Text>
+          </TouchableOpacity>
+        </TourTarget>
       ),
     });
-  }, [navigation]);
+  }, [navigation, notifyTargetPressed]);
 
   const todayDow = new Date().getDay() as WeekdayIndex;
   const todayIso = toIsoDate();
@@ -97,7 +118,13 @@ export function DashboardScreen() {
   const activeSummary = summaryMode === 'TODAY' ? todaySummary : currentWeekSummary;
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView
+      ref={scrollRef}
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      onScroll={(e) => setTabScrollY('DashboardTab', e.nativeEvent.contentOffset.y)}
+      scrollEventThrottle={16}
+    >
       <View style={styles.heroCard}>
         <View style={styles.heroTopRow}>
           <TouchableOpacity
@@ -137,32 +164,40 @@ export function DashboardScreen() {
       </View>
 
       <View style={styles.actionsGrid}>
-        <TouchableOpacity
-          style={[styles.actionBtn, { backgroundColor: COLORS.primary }]}
-          onPress={() => navigation.navigate('CollectionsTab')}
-        >
-          <Ionicons name="checkmark-done-circle" size={19} color={COLORS.white} />
-          <Text style={styles.actionBtnText} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.8}>
-            {t.dashboard.openTodayCollection}
-          </Text>
-        </TouchableOpacity>
-
-        <View style={styles.gridRow}>
+        <TourTarget id="home_collect_btn">
           <TouchableOpacity
             style={[styles.actionBtn, { backgroundColor: COLORS.primary }]}
             onPress={() => {
-              if (borrowers.length === 0) {
-                setShowAddBorrower(true);
-              } else {
-                setShowNewLoan(true);
-              }
+              navigation.navigate('CollectionsTab');
+              notifyTargetPressed('home_collect_btn');
             }}
           >
-            <Ionicons name="add-circle" size={19} color={COLORS.white} />
+            <Ionicons name="checkmark-done-circle" size={19} color={COLORS.white} />
             <Text style={styles.actionBtnText} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.8}>
-              {t.dashboard.addNewLoan}
+              {t.dashboard.openTodayCollection}
             </Text>
           </TouchableOpacity>
+        </TourTarget>
+
+        <View style={styles.gridRow}>
+          <TourTarget id="home_new_loan_btn" style={{ flex: 1 }}>
+            <TouchableOpacity
+              style={[styles.actionBtn, { backgroundColor: COLORS.primary }]}
+              onPress={() => {
+                notifyTargetPressed('home_new_loan_btn');
+                if (borrowers.length === 0) {
+                  setShowAddBorrower(true);
+                } else {
+                  setShowNewLoan(true);
+                }
+              }}
+            >
+              <Ionicons name="add-circle" size={19} color={COLORS.white} />
+              <Text style={styles.actionBtnText} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.8}>
+                {t.dashboard.addNewLoan}
+              </Text>
+            </TouchableOpacity>
+          </TourTarget>
 
           <TouchableOpacity
             style={[
@@ -188,7 +223,7 @@ export function DashboardScreen() {
         </View>
       </View>
 
-      <View style={styles.summaryToggleRow}>
+      <TourTarget id="home_summary_toggle" style={styles.summaryToggleRow}>
         <TouchableOpacity
           style={[
             styles.summaryToggleBtn,
@@ -221,7 +256,7 @@ export function DashboardScreen() {
             {t.dashboard.thisWeekSummaryTitle}
           </Text>
         </TouchableOpacity>
-      </View>
+      </TourTarget>
 
       <PeriodMetricsCard
         title={
@@ -234,14 +269,14 @@ export function DashboardScreen() {
           principal: t.dashboard.periodAdappu,
           profit: t.dashboard.periodProfit,
           receivable: t.dashboard.periodReceivable,
-          upfrontCut: t.dashboard.periodUpfrontCut,
+          cashGiven: t.dashboard.periodUpfrontCut,
           collected: t.dashboard.periodVasool,
         }}
         values={{
           principal: activeSummary.principal,
           profit: activeSummary.profit,
           receivable: activeSummary.totalReceivable,
-          upfrontCut: activeSummary.upfrontCut,
+          cashGiven: activeSummary.cashGiven,
           collected: activeSummary.collection,
         }}
       />
@@ -287,21 +322,29 @@ export function DashboardScreen() {
         onSelectLoan={(loanId) => navigation.navigate('LoanDetail', { loanId })}
       />
 
-      <NewLoanModal visible={showNewLoan} onClose={() => setShowNewLoan(false)} />
+      <NewLoanModal
+        visible={showNewLoan}
+        onClose={() => {
+          setShowNewLoan(false);
+          notifyModalClosed();
+        }}
+      />
       <BorrowerFormModal
         visible={showAddBorrower}
         onSaved={(saved) =>
           navigation.navigate('BorrowerDetail', { borrowerId: saved.id })
         }
-        onClose={() => setShowAddBorrower(false)}
+        onClose={() => {
+          setShowAddBorrower(false);
+          notifyModalClosed();
+        }}
       />
       <PdfExportModal
         visible={showPdfModal}
-        onClose={() => setShowPdfModal(false)}
-      />
-      <AppTourModal
-        visible={showFirstTimeTour}
-        onClose={handleCloseTour}
+        onClose={() => {
+          setShowPdfModal(false);
+          notifyModalClosed();
+        }}
       />
     </ScrollView>
   );
@@ -322,7 +365,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 9,
-    marginRight: 14,
   },
   headerPdfText: {
     fontSize: 12.5,

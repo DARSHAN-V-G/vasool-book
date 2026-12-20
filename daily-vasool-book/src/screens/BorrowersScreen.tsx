@@ -5,20 +5,21 @@ import React, { useMemo, useState } from 'react';
 import {
   Alert,
   FlatList,
-  ScrollView,
+  Modal,
   StyleSheet,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText as Text, AppTextInput as TextInput } from '../components/ScaledText';
 import { BorrowerFormModal } from '../components/BorrowerFormModal';
 import { useApp } from '../context/AppContext';
+import { TourTarget, useTour } from '../context/TourContext';
 import { tFormat } from '../i18n';
 import { COLORS } from '../theme/colors';
 import { Borrower } from '../types/domain';
 import {
   formatBorrowerDisplayName,
-  formatCollectionSchedule,
   formatCurrency,
   parsePhoneNumbers,
 } from '../utils/format';
@@ -27,13 +28,16 @@ import {
   getLoanOutstandingAmount,
 } from '../utils/loanMath';
 
-type ScheduleFilter = 'ALL' | 'ALL_7' | 'NO_SUN' | 'CUSTOM';
+type ScheduleFilter = 'ALL' | 'ALL_7' | 'NO_SUN';
 
 export function BorrowersScreen() {
   const { settings, t, borrowers, loans } = useApp();
+  const { notifyTargetPressed, notifyModalClosed } = useTour();
+  const insets = useSafeAreaInsets();
   const navigation = useNavigation<any>();
   const [search, setSearch] = useState('');
   const [scheduleFilter, setScheduleFilter] = useState<ScheduleFilter>('ALL');
+  const [filterModalVisible, setFilterModalVisible] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingBorrower, setEditingBorrower] = useState<Borrower | null>(null);
   const [copiedPhoneKey, setCopiedPhoneKey] = useState<string | null>(null);
@@ -63,31 +67,41 @@ export function BorrowersScreen() {
     return map;
   }, [loans]);
 
-  const filteredBorrowers = useMemo(() => {
+  const searchMatchedBorrowers = useMemo(() => {
     const q = search.trim().toLowerCase();
     return borrowers
       .filter((b) => {
-        const eff = getEffectiveExcludedDays(b, settings);
-        if (scheduleFilter === 'ALL_7' && eff.length !== 0) return false;
-        if (
-          scheduleFilter === 'NO_SUN' &&
-          !(eff.length === 1 && eff[0] === 0)
-        ) {
-          return false;
-        }
-        if (
-          scheduleFilter === 'CUSTOM' &&
-          (eff.length === 0 || (eff.length === 1 && eff[0] === 0))
-        ) {
-          return false;
-        }
         if (!q) return true;
         return `${b.name} ${b.secondName} ${b.phone} ${b.area} ${b.notes}`
           .toLowerCase()
           .includes(q);
       })
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [borrowers, search, scheduleFilter, settings]);
+  }, [borrowers, search]);
+
+  const filterCounts = useMemo(() => {
+    let all7 = 0;
+    let noSun = 0;
+    for (const b of searchMatchedBorrowers) {
+      const eff = getEffectiveExcludedDays(b, settings);
+      if (eff.length === 0) all7 += 1;
+      else noSun += 1;
+    }
+    return {
+      ALL: searchMatchedBorrowers.length,
+      ALL_7: all7,
+      NO_SUN: noSun,
+    };
+  }, [searchMatchedBorrowers, settings]);
+
+  const filteredBorrowers = useMemo(() => {
+    if (scheduleFilter === 'ALL') return searchMatchedBorrowers;
+    return searchMatchedBorrowers.filter((b) => {
+      const eff = getEffectiveExcludedDays(b, settings);
+      if (scheduleFilter === 'ALL_7') return eff.length === 0;
+      return eff.length > 0;
+    });
+  }, [searchMatchedBorrowers, scheduleFilter, settings]);
 
   const totalPendingFiltered = useMemo(
     () =>
@@ -98,12 +112,15 @@ export function BorrowersScreen() {
     [filteredBorrowers, summaryByBorrower]
   );
 
-  const filterChips: Array<{ key: ScheduleFilter; label: string }> = [
-    { key: 'ALL', label: t.borrowers.allFilter },
-    { key: 'ALL_7', label: t.borrowers.scheduleAllDays },
-    { key: 'NO_SUN', label: t.borrowers.scheduleExcludeSun },
-    { key: 'CUSTOM', label: t.borrowers.scheduleCustomOff },
+  const filterOptions: Array<{ key: ScheduleFilter; label: string; count: number }> = [
+    { key: 'ALL', label: t.borrowers.allFilter, count: filterCounts.ALL },
+    { key: 'ALL_7', label: t.borrowers.scheduleAllDays, count: filterCounts.ALL_7 },
+    { key: 'NO_SUN', label: t.borrowers.scheduleExcludeSun, count: filterCounts.NO_SUN },
   ];
+
+  const activeFilterLabel =
+    filterOptions.find((opt) => opt.key === scheduleFilter)?.label ||
+    t.borrowers.allFilter;
 
   return (
     <View style={styles.container}>
@@ -118,31 +135,36 @@ export function BorrowersScreen() {
       </View>
 
       <View style={styles.filterStripWrap}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterStripContent}
+        <TouchableOpacity
+          style={[
+            styles.filterDropdownBtn,
+            scheduleFilter !== 'ALL' && styles.filterDropdownBtnActive,
+          ]}
+          onPress={() => setFilterModalVisible(true)}
+          activeOpacity={0.75}
         >
-          {filterChips.map((chip) => {
-            const active = scheduleFilter === chip.key;
-            return (
-              <TouchableOpacity
-                key={chip.key}
-                style={[styles.filterChip, active && styles.filterChipActive]}
-                onPress={() => setScheduleFilter(chip.key)}
-              >
-                <Text
-                  style={[
-                    styles.filterChipText,
-                    active && styles.filterChipTextActive,
-                  ]}
-                >
-                  {chip.label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+          <View style={styles.filterDropdownLeft}>
+            <Ionicons
+              name="funnel-outline"
+              size={14}
+              color={scheduleFilter !== 'ALL' ? COLORS.primary : COLORS.textSecondary}
+            />
+            <Text
+              style={[
+                styles.filterDropdownText,
+                scheduleFilter !== 'ALL' && styles.filterDropdownTextActive,
+              ]}
+              numberOfLines={1}
+            >
+              {activeFilterLabel}
+            </Text>
+          </View>
+          <Ionicons
+            name="chevron-down"
+            size={16}
+            color={scheduleFilter !== 'ALL' ? COLORS.primary : COLORS.textSecondary}
+          />
+        </TouchableOpacity>
       </View>
 
       <FlatList
@@ -179,12 +201,7 @@ export function BorrowersScreen() {
             pending: 0,
           };
           const phones = parsePhoneNumbers(item.phone);
-          const scheduleText = formatCollectionSchedule(
-            item.excludedDays,
-            settings.defaultExcludedDays,
-            settings.language,
-            false
-          );
+          const metaLine = [item.area, item.notes].filter(Boolean).join(' · ');
           return (
             <TouchableOpacity
               style={styles.card}
@@ -195,11 +212,9 @@ export function BorrowersScreen() {
               <View style={styles.rowBetween}>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.name}>{formatBorrowerDisplayName(item)}</Text>
-                  <Text style={styles.meta}>
-                    {scheduleText}
-                    {item.area ? ` · ${item.area}` : ''}
-                    {item.notes ? ` · ${item.notes}` : ''}
-                  </Text>
+                  {Boolean(metaLine) && (
+                    <Text style={styles.meta}>{metaLine}</Text>
+                  )}
                 </View>
 
                 <View style={styles.cardRightCol}>
@@ -274,13 +289,18 @@ export function BorrowersScreen() {
         }}
       />
 
-      <TouchableOpacity
-        style={styles.fab}
-        onPress={() => setShowAddModal(true)}
-        activeOpacity={0.85}
-      >
-        <Ionicons name="add" size={28} color={COLORS.white} />
-      </TouchableOpacity>
+      <TourTarget id="borrowers_add_btn" style={styles.fabWrap}>
+        <TouchableOpacity
+          style={styles.fab}
+          onPress={() => {
+            notifyTargetPressed('borrowers_add_btn');
+            setShowAddModal(true);
+          }}
+          activeOpacity={0.85}
+        >
+          <Ionicons name="add" size={28} color={COLORS.white} />
+        </TouchableOpacity>
+      </TourTarget>
 
       <BorrowerFormModal
         visible={showAddModal || editingBorrower !== null}
@@ -293,8 +313,90 @@ export function BorrowersScreen() {
         onClose={() => {
           setShowAddModal(false);
           setEditingBorrower(null);
+          notifyModalClosed();
         }}
       />
+
+      <Modal
+        visible={filterModalVisible}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setFilterModalVisible(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <TouchableOpacity
+            style={styles.modalBackdropTouch}
+            activeOpacity={1}
+            onPress={() => setFilterModalVisible(false)}
+          />
+          <View
+            style={[
+              styles.modalSheet,
+              { paddingBottom: Math.max(24, insets.bottom + 12) },
+            ]}
+          >
+            <View style={styles.modalHandle} />
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>{t.borrowers.scheduleLabel}</Text>
+              <TouchableOpacity
+                onPress={() => setFilterModalVisible(false)}
+                hitSlop={8}
+              >
+                <Text style={styles.modalCloseText}>{t.common.close}</Text>
+              </TouchableOpacity>
+            </View>
+            {filterOptions.map((opt) => {
+              const selected = scheduleFilter === opt.key;
+              return (
+                <TouchableOpacity
+                  key={opt.key}
+                  style={[
+                    styles.filterOptionRow,
+                    selected && styles.filterOptionRowActive,
+                  ]}
+                  onPress={() => {
+                    setScheduleFilter(opt.key);
+                    setFilterModalVisible(false);
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.filterOptionText,
+                      selected && styles.filterOptionTextActive,
+                    ]}
+                  >
+                    {opt.label}
+                  </Text>
+                  <View style={styles.filterOptionRight}>
+                    <View
+                      style={[
+                        styles.filterOptionCountPill,
+                        selected && styles.filterOptionCountPillActive,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.filterOptionCountText,
+                          selected && styles.filterOptionCountTextActive,
+                        ]}
+                      >
+                        {opt.count}
+                      </Text>
+                    </View>
+                    {selected && (
+                      <Ionicons
+                        name="checkmark-circle"
+                        size={18}
+                        color={COLORS.primary}
+                      />
+                    )}
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -328,31 +430,129 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.surface,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.border,
-  },
-  filterStripContent: {
     paddingHorizontal: 12,
     paddingVertical: 8,
-    gap: 8,
   },
-  filterChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 16,
+  filterDropdownBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     backgroundColor: COLORS.bg,
     borderWidth: 1,
     borderColor: COLORS.border,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
   },
-  filterChipActive: {
-    backgroundColor: COLORS.primary,
+  filterDropdownBtnActive: {
+    backgroundColor: COLORS.primaryLight,
     borderColor: COLORS.primary,
   },
-  filterChipText: {
-    fontSize: 12.5,
+  filterDropdownLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flex: 1,
+    marginRight: 6,
+  },
+  filterDropdownText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+    flexShrink: 1,
+  },
+  filterDropdownTextActive: {
+    color: COLORS.primary,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    justifyContent: 'flex-end',
+  },
+  modalBackdropTouch: {
+    flex: 1,
+  },
+  modalSheet: {
+    backgroundColor: COLORS.surface,
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 24,
+  },
+  modalHandle: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: COLORS.border,
+    alignSelf: 'center',
+    marginBottom: 12,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 12,
+  },
+  modalTitle: {
+    flex: 1,
+    fontSize: 16.5,
+    fontWeight: '800',
+    color: COLORS.textPrimary,
+  },
+  modalCloseText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  filterOptionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.bg,
+    marginBottom: 8,
+  },
+  filterOptionRowActive: {
+    backgroundColor: COLORS.primaryLight,
+    borderColor: COLORS.primary,
+  },
+  filterOptionText: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+    marginRight: 8,
+  },
+  filterOptionTextActive: {
+    color: COLORS.primary,
+  },
+  filterOptionRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  filterOptionCountPill: {
+    backgroundColor: COLORS.surfaceMuted,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
+  },
+  filterOptionCountPillActive: {
+    backgroundColor: COLORS.surface,
+  },
+  filterOptionCountText: {
+    fontSize: 12,
     fontWeight: '700',
     color: COLORS.textSecondary,
   },
-  filterChipTextActive: {
-    color: COLORS.white,
+  filterOptionCountTextActive: {
+    color: COLORS.primary,
   },
   sectionHeader: {
     flexDirection: 'row',
@@ -492,10 +692,12 @@ const styles = StyleSheet.create({
   phoneChipTextCopied: {
     color: COLORS.success,
   },
-  fab: {
+  fabWrap: {
     position: 'absolute',
     right: 20,
     bottom: 22,
+  },
+  fab: {
     width: 58,
     height: 58,
     borderRadius: 29,

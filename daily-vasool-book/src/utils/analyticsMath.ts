@@ -28,6 +28,7 @@ export interface DailyAnalytics {
   issuedProfit: number;
   totalReceivable: number;
   totalUpfrontCut: number;
+  totalDisbursed: number;
   totalCashHanded: number;
   totalCollected: number;
   paidBorrowerCount: number;
@@ -54,6 +55,7 @@ export interface PeriodAnalytics {
   issuedProfit: number;
   totalReceivable: number;
   totalUpfrontCut: number;
+  totalDisbursed: number;
   totalCashHanded: number;
   dailyGiven: number;
   monthlyGiven: number;
@@ -219,6 +221,7 @@ export function computePeriodAnalytics(
     issuedProfit,
     totalReceivable,
     totalUpfrontCut,
+    totalDisbursed,
     totalCashHanded,
     dailyGiven,
     monthlyGiven,
@@ -266,8 +269,8 @@ export function computeDailyAnalytics(
   let issuedProfit = 0;
   let totalReceivable = 0;
   let totalUpfrontCut = 0;
+  let totalDisbursed = 0;
   let totalCashHanded = 0;
-
   const scheduledBorrowerIds = new Set<string>();
 
   for (const loan of loans) {
@@ -281,6 +284,7 @@ export function computeDailyAnalytics(
       issuedProfit = roundMoney(issuedProfit + loanInterest);
       totalReceivable = roundMoney(totalReceivable + loan.totalPayable);
       totalUpfrontCut = roundMoney(totalUpfrontCut + loan.upfrontDeduction);
+      totalDisbursed = roundMoney(totalDisbursed + loan.disbursedAmount);
       totalCashHanded = roundMoney(totalCashHanded + loan.netCashHanded);
     }
 
@@ -344,6 +348,7 @@ export function computeDailyAnalytics(
     issuedProfit,
     totalReceivable,
     totalUpfrontCut,
+    totalDisbursed,
     totalCashHanded,
     totalCollected,
     paidBorrowerCount: paidBorrowerIds.size,
@@ -361,6 +366,7 @@ export interface PeriodSummaryCardData {
   profit: number;
   totalReceivable: number;
   upfrontCut: number;
+  cashGiven: number;
   collection: number;
 }
 
@@ -378,6 +384,7 @@ export function computeTodaySummaryCard(
     profit: stats.issuedProfit,
     totalReceivable: stats.totalReceivable,
     upfrontCut: stats.totalUpfrontCut,
+    cashGiven: stats.totalDisbursed,
     collection: stats.totalReturned,
   };
 }
@@ -396,6 +403,7 @@ export function computeCurrentWeekSummary(
     profit: stats.issuedProfit,
     totalReceivable: stats.totalReceivable,
     upfrontCut: stats.totalUpfrontCut,
+    cashGiven: stats.totalDisbursed,
     collection: stats.totalReturned,
   };
 }

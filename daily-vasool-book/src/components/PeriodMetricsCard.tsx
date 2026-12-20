@@ -14,14 +14,14 @@ interface Props {
     principal: string;
     profit: string;
     receivable: string;
-    upfrontCut: string;
+    cashGiven: string;
     collected: string;
   };
   values: {
     principal: number;
     profit: number;
     receivable: number;
-    upfrontCut: number;
+    cashGiven: number;
     collected: number;
   };
 }
@@ -134,15 +134,15 @@ export function PeriodMetricsCard({
             adjustsFontSizeToFit
             minimumFontScale={0.78}
           >
-            {labels.upfrontCut}
+            {labels.cashGiven}
           </Text>
           <Text
-            style={[styles.val, { color: COLORS.warning }]}
+            style={[styles.val, { color: COLORS.accent }]}
             numberOfLines={1}
             adjustsFontSizeToFit
             minimumFontScale={0.78}
           >
-            {formatCurrency(values.upfrontCut, settings.currencySymbol)}
+            {formatCurrency(values.cashGiven, settings.currencySymbol)}
           </Text>
         </View>
 

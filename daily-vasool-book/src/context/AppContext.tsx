@@ -11,20 +11,22 @@ import * as Notifications from 'expo-notifications';
 import { Alert, AppState } from 'react-native';
 import {
   computeDashboardMetrics,
+  getOutboxCount,
   getSettings,
   listBorrowers,
   listDcCategories,
   listLoans,
   listTransactions,
   saveBorrowerRouteOrders,
+  subscribeOutboxChanges,
   updateSettings as persistSettings,
 } from '../db/repository';
 import { getTranslations, TranslationKeys } from '../i18n';
 import {
-  hasPendingBackupChanges,
+  isInternetOnlineAsync,
   isValidBackupEmail,
-  runAutoBackupIfNeeded,
   subscribeToReconnect,
+  uploadBackupToMongo,
 } from '../services/backupService';
 import {
   clearStoredAuthSession,
@@ -35,13 +37,13 @@ import {
   verifyDailySessionAccessOnline,
 } from '../services/googleAuthService';
 import {
-  AUTO_BACKUP_INTERVAL_MS,
   registerBackgroundBackupTask,
 } from '../services/backgroundBackupTask';
 import {
   isPdfBackupNotificationResponse,
   syncPdfBackupNotifications,
 } from '../services/pdfNotificationService';
+import { runDeltaSync } from '../services/syncService';
 import {
   AppSettings,
   Borrower,
@@ -54,7 +56,18 @@ import {
 import { toIsoDate } from '../utils/format';
 import { DEFAULT_DC_CATEGORIES } from '../utils/loanMath';
 
+const ACTIVE_SYNC_POLL_MS = 20000;
+const OUTBOX_DEBOUNCE_MS = 1500;
+
 export type AutoSyncStatus = 'idle' | 'syncing' | 'pending' | 'synced' | 'error';
+
+export interface SignOutOutcome {
+  signedOut: boolean;
+  backedUp: boolean;
+  borrowerCount?: number;
+  loanCount?: number;
+  backupError?: string;
+}
 
 interface AppContextValue {
   ready: boolean;
@@ -65,9 +78,10 @@ interface AppContextValue {
   startupAuthComplete: boolean;
   completeStartupAuth: () => void;
   signInWithGoogle: (serverUrlOverride?: string) => Promise<GoogleSignInOutcome>;
-  signOutGoogle: () => Promise<void>;
+  signOutGoogle: (options?: { skipBackup?: boolean }) => Promise<SignOutOutcome>;
   settings: AppSettings;
   autoSyncStatus: AutoSyncStatus;
+  pendingSyncCount: number;
   t: TranslationKeys;
   categories: DcCategory[];
   borrowers: Borrower[];
@@ -92,6 +106,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   backupServerUrl: 'https://vasool-book.onrender.com',
   backupEmail: '',
   syncSecret: '',
+  deviceId: '',
+  deviceName: '',
+  lastSyncedSeq: 0,
+  syncEpoch: 1,
   lastBackupAt: null,
   lastLocalChangeAt: null,
   pdfReminderEnabled: true,
@@ -131,19 +149,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [transactions, setTransactions] = useState<LoanTransaction[]>([]);
   const [metrics, setMetrics] = useState<DashboardMetrics>(EMPTY_METRICS);
   const [autoSyncStatus, setAutoSyncStatus] = useState<AutoSyncStatus>('idle');
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [authSession, setAuthSession] = useState<GoogleAuthSession | null>(null);
   const [startupAuthComplete, setStartupAuthComplete] = useState(false);
   const [pendingOpenPdfExport, setPendingOpenPdfExport] = useState(false);
   const handledNotifIdRef = useRef<string | null>(null);
-  const lastAutoAttemptAtRef = useRef<number>(0);
+  const outboxTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const authPromptActiveRef = useRef<boolean>(false);
 
   const deriveSyncStatus = useCallback(
-    (cfg: AppSettings, session: GoogleAuthSession | null): AutoSyncStatus => {
+    (
+      cfg: AppSettings,
+      session: GoogleAuthSession | null,
+      outboxCount = 0
+    ): AutoSyncStatus => {
       if (!cfg.backupServerUrl.trim() || !session?.token || !isValidBackupEmail(session.email)) {
         return 'idle';
       }
-      return hasPendingBackupChanges(cfg) ? 'pending' : 'synced';
+      return outboxCount > 0 ? 'pending' : 'synced';
     },
     []
   );
@@ -157,6 +180,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         loadedLoans,
         loadedTxs,
         loadedSession,
+        loadedOutboxCount,
       ] = await Promise.all([
         getSettings(),
         listDcCategories(),
@@ -164,6 +188,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         listLoans(),
         listTransactions(),
         getStoredAuthSession(),
+        getOutboxCount(),
       ]);
 
       const computed = await computeDashboardMetrics(
@@ -182,7 +207,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setTransactions(loadedTxs);
       setMetrics(computed);
       setAuthSession(loadedSession);
-      setAutoSyncStatus(deriveSyncStatus(loadedSettings, loadedSession));
+      setPendingSyncCount(loadedOutboxCount);
+      setAutoSyncStatus(deriveSyncStatus(loadedSettings, loadedSession, loadedOutboxCount));
 
       if (hasValidSession && loadedSettings.backupServerUrl.trim()) {
         void verifyDailySessionAccessOnline(loadedSettings.backupServerUrl).then(
@@ -214,8 +240,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [deriveSyncStatus]
   );
 
-  const attemptPeriodicAutoSync = useCallback(
-    async (onReconnect = false) => {
+  const performDeltaSync = useCallback(
+    async (trigger: string) => {
+      if (authPromptActiveRef.current) return;
       try {
         const [latest, session] = await Promise.all([
           getSettings(),
@@ -225,7 +252,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setAutoSyncStatus('idle');
           return;
         }
-        if (onReconnect) {
+        if (trigger === 'reconnect') {
           const check = await verifyDailySessionAccessOnline(latest.backupServerUrl);
           if (check.status === 'REVOKED') {
             const langT = getTranslations(latest.language);
@@ -237,47 +264,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             return;
           }
         }
-        if (!hasPendingBackupChanges(latest)) {
-          setAutoSyncStatus('synced');
-          return;
+
+        const pendingBefore = await getOutboxCount();
+        setPendingSyncCount(pendingBefore);
+        if (pendingBefore > 0 || trigger === 'outbox' || trigger === 'reconnect') {
+          setAutoSyncStatus('syncing');
         }
 
-        const now = Date.now();
-        const lastBackupMs = latest.lastBackupAt ? Date.parse(latest.lastBackupAt) : 0;
-        const sinceLastBackup = lastBackupMs ? now - lastBackupMs : Infinity;
-        const sinceLastAttempt = lastAutoAttemptAtRef.current
-          ? now - lastAutoAttemptAtRef.current
-          : Infinity;
+        const result = await runDeltaSync(trigger);
+        setPendingSyncCount(result.pendingCount);
 
-        // Enforce 15-minute backup interval; allow offline->online reconnect catch-up once 15m elapsed since last backup
-        if (sinceLastBackup < AUTO_BACKUP_INTERVAL_MS) {
-          setAutoSyncStatus('pending');
-          return;
-        }
-        if (!onReconnect && sinceLastAttempt < AUTO_BACKUP_INTERVAL_MS) {
-          setAutoSyncStatus('pending');
-          return;
-        }
-
-        lastAutoAttemptAtRef.current = now;
-        setAutoSyncStatus('syncing');
-        const result = await runAutoBackupIfNeeded('Auto-backup (15m)');
-        if (result.performed) {
-          const fresh = await getSettings();
-          setSettings(fresh);
-          setAutoSyncStatus('synced');
-        } else if (result.reason === 'error') {
-          setAutoSyncStatus('error');
+        if (result.ok) {
+          if (result.appliedCount > 0) {
+            await loadData(false);
+          } else {
+            const fresh = await getSettings();
+            setSettings(fresh);
+            setAutoSyncStatus(result.pendingCount > 0 ? 'pending' : 'synced');
+          }
         } else if (result.reason === 'offline') {
           setAutoSyncStatus('pending');
+        } else if (result.reason === 'unconfigured') {
+          setAutoSyncStatus('idle');
         } else {
-          setAutoSyncStatus(deriveSyncStatus(latest, session));
+          setAutoSyncStatus('error');
         }
       } catch {
         setAutoSyncStatus('error');
       }
     },
-    [deriveSyncStatus]
+    [loadData]
   );
 
   useEffect(() => {
@@ -290,28 +306,51 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!ready) return;
     registerBackgroundBackupTask();
-    attemptPeriodicAutoSync(false);
+    void performDeltaSync('startup');
+
+    const unsubscribeOutbox = subscribeOutboxChanges(() => {
+      void getOutboxCount().then((cnt) => {
+        setPendingSyncCount(cnt);
+        if (cnt > 0) {
+          setAutoSyncStatus('pending');
+        }
+      });
+      if (outboxTimerRef.current) {
+        clearTimeout(outboxTimerRef.current);
+      }
+      outboxTimerRef.current = setTimeout(() => {
+        outboxTimerRef.current = null;
+        void performDeltaSync('outbox');
+      }, OUTBOX_DEBOUNCE_MS);
+    });
 
     const intervalId = setInterval(() => {
-      attemptPeriodicAutoSync(false);
-    }, AUTO_BACKUP_INTERVAL_MS);
+      if (AppState.currentState === 'active') {
+        void performDeltaSync('poll');
+      }
+    }, ACTIVE_SYNC_POLL_MS);
 
     const unsubscribeNetInfo = subscribeToReconnect(() => {
-      attemptPeriodicAutoSync(true);
+      void performDeltaSync('reconnect');
     });
 
     const appStateSub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'background' || nextState === 'active') {
-        attemptPeriodicAutoSync(false);
+        void performDeltaSync('app_state');
       }
     });
 
     return () => {
+      if (outboxTimerRef.current) {
+        clearTimeout(outboxTimerRef.current);
+        outboxTimerRef.current = null;
+      }
+      unsubscribeOutbox();
       clearInterval(intervalId);
       unsubscribeNetInfo();
       appStateSub.remove();
     };
-  }, [ready, attemptPeriodicAutoSync]);
+  }, [ready, performDeltaSync]);
 
   const lastNotificationResponse = Notifications.useLastNotificationResponse();
 
@@ -347,7 +386,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async (patch: Partial<AppSettings>) => {
       const updated = await persistSettings(patch);
       setSettings(updated);
-      setAutoSyncStatus(deriveSyncStatus(updated, authSession));
+      const cnt = await getOutboxCount();
+      setPendingSyncCount(cnt);
+      setAutoSyncStatus(deriveSyncStatus(updated, authSession, cnt));
     },
     [authSession, deriveSyncStatus]
   );
@@ -382,12 +423,70 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [loadData]
   );
 
-  const signOutGoogle = useCallback(async () => {
-    await clearStoredAuthSession();
-    setAuthSession(null);
-    setAutoSyncStatus('idle');
-    setStartupAuthComplete(false);
-  }, []);
+  const signOutGoogle = useCallback(
+    async (options?: { skipBackup?: boolean }): Promise<SignOutOutcome> => {
+      let backedUp = false;
+      let borrowerCount: number | undefined;
+      let loanCount: number | undefined;
+
+      if (!options?.skipBackup) {
+        const [latest, session] = await Promise.all([
+          getSettings(),
+          getStoredAuthSession(),
+        ]);
+        if (session?.token && isValidBackupEmail(session.email)) {
+          try {
+            const online = await isInternetOnlineAsync();
+            if (!online) {
+              return {
+                signedOut: false,
+                backedUp: false,
+                backupError: 'No internet connection.',
+              };
+            }
+            const syncSettings: AppSettings = {
+              ...latest,
+              backupServerUrl:
+                (latest.backupServerUrl || '').trim() ||
+                'https://vasool-book.onrender.com',
+              backupEmail: session.email,
+            };
+            setAutoSyncStatus('syncing');
+            await runDeltaSync('signout').catch(() => null);
+            const res = await uploadBackupToMongo(
+              syncSettings,
+              'Backup before sign out',
+              { timeoutMs: 20000 }
+            );
+            backedUp = true;
+            borrowerCount = res.borrowerCount;
+            loanCount = res.loanCount;
+            const refreshed = await getSettings();
+            setSettings(refreshed);
+          } catch (err) {
+            setAutoSyncStatus('error');
+            return {
+              signedOut: false,
+              backedUp: false,
+              backupError: (err as Error).message || 'Backup failed.',
+            };
+          }
+        }
+      }
+
+      await clearStoredAuthSession();
+      setAuthSession(null);
+      setAutoSyncStatus('idle');
+      setStartupAuthComplete(false);
+      return {
+        signedOut: true,
+        backedUp,
+        borrowerCount,
+        loanCount,
+      };
+    },
+    []
+  );
 
   const unlockApp = useCallback(() => setIsLocked(false), []);
   const lockApp = useCallback(() => setIsLocked(true), []);
@@ -411,6 +510,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       signOutGoogle,
       settings,
       autoSyncStatus,
+      pendingSyncCount,
       t,
       categories,
       borrowers,
@@ -435,6 +535,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       signOutGoogle,
       settings,
       autoSyncStatus,
+      pendingSyncCount,
       t,
       categories,
       borrowers,

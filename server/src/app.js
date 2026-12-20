@@ -4,10 +4,12 @@ import { requireAuthSession } from './middleware/auth.js';
 import { createAuthRouter } from './routes/authRoutes.js';
 import { createBackupRouter } from './routes/backupRoutes.js';
 import { createDailyUsersRouter } from './routes/dailyUsersRoutes.js';
+import { createSyncRouter } from './routes/syncRoutes.js';
 import { renderDailyAdminHtml } from './views/dailyAdminPage.js';
 
 export function createApp({
   repository,
+  syncRepository = null,
   allowlistRepository = null,
   googleClientId = process.env.GOOGLE_CLIENT_ID || '',
   tokenSecret = process.env.AUTH_TOKEN_SECRET || '',
@@ -45,6 +47,14 @@ export function createApp({
     requireAuthSession(tokenSecret),
     createBackupRouter(repository, allowlistRepository)
   );
+
+  if (syncRepository) {
+    app.use(
+      '/api/sync',
+      requireAuthSession(tokenSecret),
+      createSyncRouter(syncRepository, allowlistRepository)
+    );
+  }
 
   if (allowlistRepository) {
     app.use(

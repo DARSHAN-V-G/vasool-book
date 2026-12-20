@@ -55,6 +55,12 @@ import {
   computeDateSequenceRouteOrder,
   sortRouteItems,
 } from '../routeOrder';
+import {
+  detectLoanSyncConflict,
+  filterExternalSyncChanges,
+  orderChangesForApply,
+} from '../syncMath';
+import { SyncRemoteChange } from '../../types/domain';
 
 function makeDailyLoan(overrides: Record<string, unknown> = {}) {
   return {
@@ -693,4 +699,147 @@ test('Option C routeOrder prioritizes explicit order, learns median time-of-day,
     new Set(['l_ravi', 'l_anand', 'l_bala'])
   );
   assert.deepEqual(nextSeq, ['b_ravi', 'b_bala', 'b_anand']);
+});
+
+test('orderChangesForApply orders UPSERT parent-first and DELETE child-first', () => {
+  const mkChange = (
+    entityType: SyncRemoteChange['entityType'],
+    action: SyncRemoteChange['action'],
+    serverSeq: number
+  ): SyncRemoteChange => ({
+    entityType,
+    entityId: `${entityType.toLowerCase()}_${serverSeq}`,
+    action,
+    payload: {},
+    serverSeq,
+    syncEpoch: 1,
+    sourceDeviceId: 'dev_2',
+    sourceDeviceName: 'Pixel 8',
+    clientUpdatedAt: '2026-12-20T10:00:00.000Z',
+  });
+
+  const { upserts, deletes } = orderChangesForApply([
+    mkChange('TRANSACTION', 'UPSERT', 1),
+    mkChange('LOAN', 'UPSERT', 2),
+    mkChange('BORROWER', 'UPSERT', 3),
+    mkChange('CATEGORY', 'UPSERT', 4),
+    mkChange('BORROWER', 'DELETE', 5),
+    mkChange('TRANSACTION', 'DELETE', 6),
+    mkChange('LOAN', 'DELETE', 7),
+  ]);
+
+  assert.deepEqual(
+    upserts.map((c) => c.entityType),
+    ['CATEGORY', 'BORROWER', 'LOAN', 'TRANSACTION']
+  );
+  assert.deepEqual(
+    deletes.map((c) => c.entityType),
+    ['TRANSACTION', 'LOAN', 'BORROWER']
+  );
+});
+
+test('filterExternalSyncChanges excludes own device echo and collects unique external device names', () => {
+  const changes: SyncRemoteChange[] = [
+    {
+      entityType: 'BORROWER',
+      entityId: 'b1',
+      action: 'UPSERT',
+      payload: {},
+      serverSeq: 1,
+      syncEpoch: 1,
+      sourceDeviceId: 'phone_1',
+      sourceDeviceName: 'Redmi Note 12',
+      clientUpdatedAt: '2026-12-20T10:00:00.000Z',
+    },
+    {
+      entityType: 'TRANSACTION',
+      entityId: 't1',
+      action: 'UPSERT',
+      payload: {},
+      serverSeq: 2,
+      syncEpoch: 1,
+      sourceDeviceId: 'phone_2',
+      sourceDeviceName: 'Samsung Galaxy A54',
+      clientUpdatedAt: '2026-12-20T10:01:00.000Z',
+    },
+    {
+      entityType: 'TRANSACTION',
+      entityId: 't2',
+      action: 'UPSERT',
+      payload: {},
+      serverSeq: 3,
+      syncEpoch: 1,
+      sourceDeviceId: 'phone_2',
+      sourceDeviceName: 'Samsung Galaxy A54',
+      clientUpdatedAt: '2026-12-20T10:02:00.000Z',
+    },
+  ];
+
+  const filtered = filterExternalSyncChanges(changes, 'phone_1');
+  assert.equal(filtered.externalChanges.length, 2);
+  assert.deepEqual(filtered.sourceDeviceNames, ['Samsung Galaxy A54']);
+});
+
+test('detectLoanSyncConflict flags overpayments and renewal settlement conflicts', () => {
+  const overpaidMsg = detectLoanSyncConflict(
+    {
+      id: 'l1',
+      loanType: 'DAILY',
+      totalPayable: 10000,
+      totalPaid: 10200,
+      status: 'COMPLETED',
+      settledByLoanId: null,
+    },
+    [],
+    '₹'
+  );
+  assert.ok(overpaidMsg && overpaidMsg.includes('Overpayment'));
+
+  const renewalMsg = detectLoanSyncConflict(
+    {
+      id: 'l2',
+      loanType: 'DAILY',
+      totalPayable: 10000,
+      totalPaid: 5000,
+      status: 'SETTLED',
+      settledByLoanId: 'l3',
+    },
+    [
+      makeTx({
+        id: 't_settle',
+        type: 'SETTLED_BY_RENEWAL',
+        amount: 5000,
+        createdAt: '2026-12-20T10:00:00.000Z',
+      }),
+      makeTx({
+        id: 't_late_pay',
+        type: 'PAYMENT',
+        amount: 500,
+        createdAt: '2026-12-20T10:01:00.000Z',
+      }),
+    ],
+    '₹'
+  );
+  assert.ok(renewalMsg && renewalMsg.includes('settled by renewal'));
+
+  const cleanMsg = detectLoanSyncConflict(
+    {
+      id: 'l4',
+      loanType: 'DAILY',
+      totalPayable: 10000,
+      totalPaid: 2000,
+      status: 'ACTIVE',
+      settledByLoanId: null,
+    },
+    [
+      makeTx({
+        id: 't_ok',
+        type: 'PAYMENT',
+        amount: 2000,
+        createdAt: '2026-12-20T09:00:00.000Z',
+      }),
+    ],
+    '₹'
+  );
+  assert.equal(cleanMsg, null);
 });

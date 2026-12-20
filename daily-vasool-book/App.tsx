@@ -1,7 +1,10 @@
 import './src/services/backgroundBackupTask';
 import { Ionicons } from '@expo/vector-icons';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { NavigationContainer } from '@react-navigation/native';
+import {
+  createNavigationContainerRef,
+  NavigationContainer,
+} from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { StatusBar } from 'expo-status-bar';
 import React from 'react';
@@ -12,7 +15,9 @@ import {
 } from 'react-native-safe-area-context';
 import { PinLockScreen } from './src/components/PinLockScreen';
 import { AppText as Text } from './src/components/ScaledText';
+import { TourOverlay } from './src/components/TourOverlay';
 import { AppProvider, useApp } from './src/context/AppContext';
+import { TourProvider } from './src/context/TourContext';
 import { AnalyticsScreen } from './src/screens/AnalyticsScreen';
 import { BorrowerDetailScreen } from './src/screens/BorrowerDetailScreen';
 import { BorrowersScreen } from './src/screens/BorrowersScreen';
@@ -25,6 +30,7 @@ import { COLORS } from './src/theme/colors';
 
 const Tab = createBottomTabNavigator();
 const Stack = createNativeStackNavigator();
+const rootNavigationRef = createNavigationContainerRef<any>();
 
 function MainTabs() {
   const { t } = useApp();
@@ -124,41 +130,44 @@ function AppShell() {
       edges={['bottom', 'left', 'right']}
       style={{ flex: 1, backgroundColor: COLORS.surface }}
     >
-      <NavigationContainer>
-        <Stack.Navigator
-          screenOptions={{
-            headerStyle: { backgroundColor: COLORS.surface },
-            headerTintColor: COLORS.primary,
-            headerTitleStyle: { color: COLORS.textPrimary, fontWeight: '700' },
-            headerTitle: ({ children }) => (
-              <Text
-                style={{ color: COLORS.textPrimary, fontWeight: '700', fontSize: 17 }}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.82}
-              >
-                {children}
-              </Text>
-            ),
-          }}
-        >
-          <Stack.Screen
-            name="Tabs"
-            component={MainTabs}
-            options={{ headerShown: false }}
-          />
-          <Stack.Screen
-            name="BorrowerDetail"
-            component={BorrowerDetailScreen}
-            options={{ title: t.borrowerDetail.title }}
-          />
-          <Stack.Screen
-            name="LoanDetail"
-            component={LoanDetailScreen}
-            options={{ title: t.loanDetail.title }}
-          />
-        </Stack.Navigator>
-      </NavigationContainer>
+      <TourProvider navigationRef={rootNavigationRef}>
+        <NavigationContainer ref={rootNavigationRef}>
+          <Stack.Navigator
+            screenOptions={{
+              headerStyle: { backgroundColor: COLORS.surface },
+              headerTintColor: COLORS.primary,
+              headerTitleStyle: { color: COLORS.textPrimary, fontWeight: '700' },
+              headerTitle: ({ children }) => (
+                <Text
+                  style={{ color: COLORS.textPrimary, fontWeight: '700', fontSize: 17 }}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.82}
+                >
+                  {children}
+                </Text>
+              ),
+            }}
+          >
+            <Stack.Screen
+              name="Tabs"
+              component={MainTabs}
+              options={{ headerShown: false }}
+            />
+            <Stack.Screen
+              name="BorrowerDetail"
+              component={BorrowerDetailScreen}
+              options={{ title: t.borrowerDetail.title }}
+            />
+            <Stack.Screen
+              name="LoanDetail"
+              component={LoanDetailScreen}
+              options={{ title: t.loanDetail.title }}
+            />
+          </Stack.Navigator>
+        </NavigationContainer>
+        <TourOverlay />
+      </TourProvider>
     </SafeAreaView>
   );
 }

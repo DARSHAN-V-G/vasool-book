@@ -4,6 +4,7 @@ import {
   restoreFromBackupPayload,
   updateSettings,
 } from '../db/repository';
+import { getAutoDeviceName } from '../utils/deviceInfo';
 
 type NetInfoLib = typeof import('@react-native-community/netinfo').default;
 
@@ -244,6 +245,53 @@ export async function checkLatestCloudBackupSummary(
   return history.length > 0 ? history[0] : null;
 }
 
+export async function resetServerSyncEpoch(
+  settingsInput?: AppSettings,
+  dataOverride?: BackupPayload['data']
+): Promise<{ syncEpoch: number; latestSeq: number }> {
+  const settings = settingsInput || (await getSettings());
+  const { base, token } = await requireAuthenticatedSyncConfig(settings);
+  const deviceName = settings.deviceName?.trim() || getAutoDeviceName();
+  const snapshotData = dataOverride || (await exportFullBackupPayload()).data;
+
+  const res = await fetchWithTimeout(
+    `${base}/api/sync/reset-epoch`,
+    {
+      method: 'POST',
+      headers: buildHeaders(token),
+      body: JSON.stringify({
+        appType: 'daily',
+        deviceId: settings.deviceId || '',
+        deviceName,
+        data: {
+          categories: snapshotData.categories || [],
+          borrowers: snapshotData.borrowers || [],
+          loans: snapshotData.loans || [],
+          transactions: snapshotData.transactions || [],
+        },
+      }),
+    },
+    30000
+  );
+
+  await handleAuthFailureStatus(res);
+  const json = await res.json();
+  if (!res.ok || !json.ok) {
+    throw new Error(json.error || `Reset sync epoch failed (${res.status})`);
+  }
+
+  const nextEpoch = Math.max(1, Number(json.syncEpoch ?? 1));
+  const nextSeq = Math.max(0, Number(json.latestSeq ?? 0));
+  await updateSettings({
+    deviceName,
+    syncEpoch: nextEpoch,
+    lastSyncedSeq: nextSeq,
+    lastBackupAt: new Date().toISOString(),
+  });
+
+  return { syncEpoch: nextEpoch, latestSeq: nextSeq };
+}
+
 export async function restoreLatestFromMongo(
   settings: AppSettings,
   snapshotId?: string
@@ -253,7 +301,7 @@ export async function restoreLatestFromMongo(
   transactions: number;
   clientTimestamp: string;
 }> {
-  const { base, token } = await requireAuthenticatedSyncConfig(settings);
+  const { base, email, token } = await requireAuthenticatedSyncConfig(settings);
   const endpoint = snapshotId
     ? `${base}/api/backup/${encodeURIComponent(snapshotId)}?appType=daily`
     : `${base}/api/backup/latest?appType=daily`;
@@ -269,6 +317,7 @@ export async function restoreLatestFromMongo(
 
   const snapshot = json.snapshot as BackupPayload & { createdAt?: string };
   const counts = await restoreFromBackupPayload(snapshot);
+  await resetServerSyncEpoch({ ...settings, backupEmail: email }, snapshot.data);
   return {
     ...counts,
     clientTimestamp: snapshot.clientTimestamp || snapshot.createdAt || '',

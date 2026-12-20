@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
-import React, { useLayoutEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Modal,
@@ -17,6 +17,7 @@ import { CalendarPickerModal } from '../components/CalendarPickerModal';
 import { CollectionModal } from '../components/CollectionModal';
 import { DraggableRouteList } from '../components/DraggableRouteList';
 import { useApp } from '../context/AppContext';
+import { TourTarget, useTour } from '../context/TourContext';
 import { tFormat } from '../i18n';
 import { COLORS } from '../theme/colors';
 import {
@@ -87,6 +88,12 @@ export function CollectionsScreen() {
     updateAppSettings,
     saveRouteOrders,
   } = useApp();
+  const {
+    isTourActive,
+    currentStep,
+    notifyTargetPressed,
+    notifyModalClosed,
+  } = useTour();
   const navigation = useNavigation<any>();
   const insets = useSafeAreaInsets();
   const todayIso = toIsoDate();
@@ -98,6 +105,7 @@ export function CollectionsScreen() {
   const [selectedDateIso, setSelectedDateIso] = useState<string>(todayIso);
   const [datePickerVisible, setDatePickerVisible] = useState(false);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('ALL');
+  const [categoryFilterModalVisible, setCategoryFilterModalVisible] = useState(false);
   const [includeOffDays, setIncludeOffDays] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [statusFilterModalVisible, setStatusFilterModalVisible] = useState(false);
@@ -123,20 +131,31 @@ export function CollectionsScreen() {
     [loans, categories]
   );
 
+  useEffect(() => {
+    if (isTourActive && currentStep?.tab === 'CollectionsTab' && routeMode !== 'DAILY') {
+      setRouteMode('DAILY');
+    }
+  }, [isTourActive, currentStep, routeMode]);
+
   useLayoutEffect(() => {
     navigation.setOptions({
       headerRight: () => (
-        <TouchableOpacity
-          style={styles.headerSummaryBtn}
-          onPress={() => setSummaryVisible(true)}
-          activeOpacity={0.75}
-        >
-          <Ionicons name="stats-chart-outline" size={16} color={COLORS.primary} />
-          <Text style={styles.headerSummaryText}>{t.collections.summaryBtn}</Text>
-        </TouchableOpacity>
+        <TourTarget id="collections_summary_btn" style={{ marginRight: 14 }}>
+          <TouchableOpacity
+            style={styles.headerSummaryBtn}
+            onPress={() => {
+              notifyTargetPressed('collections_summary_btn');
+              setSummaryVisible(true);
+            }}
+            activeOpacity={0.75}
+          >
+            <Ionicons name="stats-chart-outline" size={16} color={COLORS.primary} />
+            <Text style={styles.headerSummaryText}>{t.collections.summaryBtn}</Text>
+          </TouchableOpacity>
+        </TourTarget>
       ),
     });
-  }, [navigation, t.collections.summaryBtn]);
+  }, [navigation, t.collections.summaryBtn, notifyTargetPressed]);
 
   const txByLoan = useMemo(() => {
     const map = new Map<string, LoanTransaction[]>();
@@ -567,6 +586,32 @@ export function CollectionsScreen() {
     );
   };
 
+  const categoryFilterOptions = useMemo(() => {
+    const activeDaily = loans.filter(
+      (l) => l.status === 'ACTIVE' && l.loanType !== 'MONTHLY_INTEREST'
+    );
+    const countsByCat = new Map<string, number>();
+    for (const loan of activeDaily) {
+      countsByCat.set(loan.categoryId, (countsByCat.get(loan.categoryId) || 0) + 1);
+    }
+    return [
+      {
+        key: 'ALL',
+        label: t.collections.allCategories,
+        count: activeDaily.length,
+      },
+      ...categories.map((cat) => ({
+        key: cat.id,
+        label: cat.name,
+        count: countsByCat.get(cat.id) || 0,
+      })),
+    ];
+  }, [loans, categories, t.collections.allCategories]);
+
+  const activeCategoryLabel =
+    categoryFilterOptions.find((opt) => opt.key === selectedCategoryId)?.label ||
+    t.collections.allCategories;
+
   const filterChips: { key: StatusFilter; label: string; count: number }[] = useMemo(() => {
     let pendingCount = 0;
     let paidCount = 0;
@@ -692,49 +737,41 @@ export function CollectionsScreen() {
 
         {routeMode === 'DAILY' && (
           <>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.categoryFilterRow}
-            >
+            <TourTarget id="collections_filter_bar">
+              <View style={styles.categoryFilterBar}>
               <TouchableOpacity
                 style={[
-                  styles.categoryFilterChip,
-                  selectedCategoryId === 'ALL' && styles.categoryFilterChipActive,
+                  styles.statusDropdownBtn,
+                  selectedCategoryId !== 'ALL' && styles.statusDropdownBtnActive,
                 ]}
-                onPress={() => setSelectedCategoryId('ALL')}
+                onPress={() => setCategoryFilterModalVisible(true)}
+                activeOpacity={0.75}
               >
-                <Text
-                  style={[
-                    styles.categoryFilterText,
-                    selectedCategoryId === 'ALL' && styles.categoryFilterTextActive,
-                  ]}
-                >
-                  {t.collections.allCategories}
-                </Text>
-              </TouchableOpacity>
-              {categories.map((cat) => {
-                const active = selectedCategoryId === cat.id;
-                return (
-                  <TouchableOpacity
-                    key={cat.id}
+                <View style={styles.statusDropdownLeft}>
+                  <Ionicons
+                    name="layers-outline"
+                    size={13}
+                    color={selectedCategoryId !== 'ALL' ? COLORS.primary : COLORS.textSecondary}
+                  />
+                  <Text
                     style={[
-                      styles.categoryFilterChip,
-                      active && styles.categoryFilterChipActive,
+                      styles.statusDropdownText,
+                      selectedCategoryId !== 'ALL' && styles.statusDropdownTextActive,
                     ]}
-                    onPress={() => setSelectedCategoryId(cat.id)}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.72}
                   >
-                    <Text
-                      style={[
-                        styles.categoryFilterText,
-                        active && styles.categoryFilterTextActive,
-                      ]}
-                    >
-                      {cat.name}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
+                    {activeCategoryLabel}
+                  </Text>
+                </View>
+                <Ionicons
+                  name="chevron-down"
+                  size={14}
+                  color={selectedCategoryId !== 'ALL' ? COLORS.primary : COLORS.textSecondary}
+                />
+              </TouchableOpacity>
+
               {(offDayCount > 0 || includeOffDays) && (
                 <TouchableOpacity
                   style={[
@@ -760,7 +797,7 @@ export function CollectionsScreen() {
                   </Text>
                 </TouchableOpacity>
               )}
-            </ScrollView>
+            </View>
 
             <View style={styles.filterSortRow}>
               <TouchableOpacity
@@ -852,6 +889,7 @@ export function CollectionsScreen() {
                 </TouchableOpacity>
               </View>
             </View>
+            </TourTarget>
 
             {sortMode === 'ROUTE_ORDER' &&
               (editRouteMode ||
@@ -1169,6 +1207,89 @@ export function CollectionsScreen() {
       />
 
       <Modal
+        visible={categoryFilterModalVisible}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setCategoryFilterModalVisible(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <TouchableOpacity
+            style={styles.modalBackdropTouch}
+            activeOpacity={1}
+            onPress={() => setCategoryFilterModalVisible(false)}
+          />
+          <View
+            style={[
+              styles.modalSheet,
+              { paddingBottom: Math.max(24, insets.bottom + 12) },
+            ]}
+          >
+            <View style={styles.modalHandle} />
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>{t.newLoanModal.categoryLabel}</Text>
+              <TouchableOpacity
+                onPress={() => setCategoryFilterModalVisible(false)}
+                hitSlop={8}
+              >
+                <Text style={styles.modalCloseText}>{t.common.close}</Text>
+              </TouchableOpacity>
+            </View>
+            <ScrollView showsVerticalScrollIndicator={false}>
+              {categoryFilterOptions.map((opt) => {
+                const selected = selectedCategoryId === opt.key;
+                return (
+                  <TouchableOpacity
+                    key={opt.key}
+                    style={[
+                      styles.filterOptionRow,
+                      selected && styles.filterOptionRowActive,
+                    ]}
+                    onPress={() => {
+                      setSelectedCategoryId(opt.key);
+                      setCategoryFilterModalVisible(false);
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.filterOptionText,
+                        selected && styles.filterOptionTextActive,
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                    <View style={styles.filterOptionRight}>
+                      <View
+                        style={[
+                          styles.filterOptionCountPill,
+                          selected && styles.filterOptionCountPillActive,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.filterOptionCountText,
+                            selected && styles.filterOptionCountTextActive,
+                          ]}
+                        >
+                          {opt.count}
+                        </Text>
+                      </View>
+                      {selected && (
+                        <Ionicons
+                          name="checkmark-circle"
+                          size={18}
+                          color={COLORS.primary}
+                        />
+                      )}
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
         visible={statusFilterModalVisible}
         animationType="fade"
         transparent
@@ -1253,13 +1374,19 @@ export function CollectionsScreen() {
         visible={summaryVisible}
         animationType="slide"
         transparent
-        onRequestClose={() => setSummaryVisible(false)}
+        onRequestClose={() => {
+          setSummaryVisible(false);
+          notifyModalClosed();
+        }}
       >
         <View style={styles.modalBackdrop}>
           <TouchableOpacity
             style={styles.modalBackdropTouch}
             activeOpacity={1}
-            onPress={() => setSummaryVisible(false)}
+            onPress={() => {
+              setSummaryVisible(false);
+              notifyModalClosed();
+            }}
           />
           <View style={[styles.modalSheet, { paddingBottom: Math.max(24, insets.bottom + 12) }]}>
             <View style={styles.modalHandle} />
@@ -1285,7 +1412,10 @@ export function CollectionsScreen() {
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity
-                onPress={() => setSummaryVisible(false)}
+                onPress={() => {
+                  setSummaryVisible(false);
+                  notifyModalClosed();
+                }}
                 hitSlop={8}
               >
                 <Text style={styles.modalCloseText}>{t.common.close}</Text>
@@ -1385,29 +1515,11 @@ const styles = StyleSheet.create({
     color: COLORS.textPrimary,
     flexShrink: 1,
   },
-  categoryFilterRow: {
-    gap: 6,
-    paddingBottom: 8,
-  },
-  categoryFilterChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 14,
-    backgroundColor: COLORS.bg,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  categoryFilterChipActive: {
-    backgroundColor: COLORS.primary,
-    borderColor: COLORS.primary,
-  },
-  categoryFilterText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.textSecondary,
-  },
-  categoryFilterTextActive: {
-    color: COLORS.white,
+  categoryFilterBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 8,
   },
   offDayToggleChip: {
     flexDirection: 'row',
@@ -1441,7 +1553,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 9,
-    marginRight: 14,
   },
   headerSummaryText: {
     fontSize: 12.5,

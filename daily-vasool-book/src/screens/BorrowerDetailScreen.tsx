@@ -328,9 +328,7 @@ export function BorrowerDetailScreen() {
           <View style={{ flex: 1 }}>
             <Text style={styles.name}>{displayName}</Text>
             <View style={styles.dayRow}>
-              <Text style={styles.meta}>
-                {t.borrowerDetail.scheduleLabel}: {scheduleLabel}
-              </Text>
+              <Text style={styles.meta}>{scheduleLabel}</Text>
               <TouchableOpacity
                 style={styles.changeDayPill}
                 onPress={() => setShowEditModal(true)}

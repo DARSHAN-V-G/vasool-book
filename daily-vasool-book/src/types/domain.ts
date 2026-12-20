@@ -40,6 +40,10 @@ export interface AppSettings {
   backupServerUrl: string;
   backupEmail: string;
   syncSecret: string;
+  deviceId?: string;
+  deviceName?: string;
+  lastSyncedSeq?: number;
+  syncEpoch?: number;
   lastBackupAt: string | null;
   lastLocalChangeAt: string | null;
   pdfReminderEnabled: boolean;
@@ -178,7 +182,7 @@ export interface TrashItem {
   expiresAt: string;
 }
 
-export type AuditAction = 'EDIT' | 'DELETE' | 'RESTORE';
+export type AuditAction = 'EDIT' | 'DELETE' | 'RESTORE' | 'SYNC_ALERT';
 export type AuditEntityType = 'BORROWER' | 'LOAN' | 'TRANSACTION' | 'RESTORE';
 
 export interface AuditFieldChange {
@@ -226,4 +230,31 @@ export interface BackupPayload {
     trashItems?: TrashItem[];
     auditLogs?: AuditLogEntry[];
   };
+}
+
+export type SyncEntityType = 'CATEGORY' | 'BORROWER' | 'LOAN' | 'TRANSACTION';
+export type SyncAction = 'UPSERT' | 'DELETE';
+
+export interface SyncOutboxItem {
+  id: number;
+  mutationId: string;
+  entityType: SyncEntityType;
+  entityId: string;
+  action: SyncAction;
+  payloadJson: string;
+  createdAt: string;
+  attempts: number;
+  lastError: string;
+}
+
+export interface SyncRemoteChange {
+  entityType: SyncEntityType;
+  entityId: string;
+  action: SyncAction;
+  payload: Record<string, unknown>;
+  serverSeq: number;
+  syncEpoch: number;
+  sourceDeviceId: string;
+  sourceDeviceName: string;
+  clientUpdatedAt: string;
 }

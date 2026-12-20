@@ -213,6 +213,7 @@ export function SafetyRecoveryModal({
   const auditActionLabel = (action: AuditLogEntry['action']) => {
     if (action === 'EDIT') return t.settings.auditActionEdit;
     if (action === 'DELETE') return t.settings.auditActionDelete;
+    if (action === 'SYNC_ALERT') return t.settings.auditActionSyncAlert;
     return t.settings.auditActionRestore;
   };
 
@@ -331,13 +332,13 @@ export function SafetyRecoveryModal({
               ) : (
                 auditLogs.map((entry) => {
                   const badgeStyle =
-                    entry.action === 'DELETE'
+                    entry.action === 'DELETE' || entry.action === 'SYNC_ALERT'
                       ? styles.badgeDelete
                       : entry.action === 'RESTORE'
                         ? styles.badgeRestore
                         : styles.badgeEdit;
                   const badgeTextStyle =
-                    entry.action === 'DELETE'
+                    entry.action === 'DELETE' || entry.action === 'SYNC_ALERT'
                       ? styles.badgeDeleteText
                       : entry.action === 'RESTORE'
                         ? styles.badgeRestoreText

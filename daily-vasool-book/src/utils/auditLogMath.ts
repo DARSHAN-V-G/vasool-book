@@ -123,7 +123,7 @@ export function buildLoanEditChanges(
 
   if (roundMoney(oldLoan.upfrontDeduction) !== roundMoney(newLoan.upfrontDeduction)) {
     changes.push({
-      field: 'Magimai / Cut',
+      field: 'Interest Deducted',
       oldVal: formatCurrency(oldLoan.upfrontDeduction, currencySymbol),
       newVal: formatCurrency(newLoan.upfrontDeduction, currencySymbol),
     });

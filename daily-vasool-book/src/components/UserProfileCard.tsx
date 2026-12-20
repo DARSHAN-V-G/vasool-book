@@ -132,22 +132,28 @@ function getSyncPillMeta(
 
 interface ProfileCardProps {
   session: GoogleAuthSession | null;
+  onPress?: () => void;
   onOpenBackup?: () => void;
   onSignOut?: () => void;
 }
 
 export function UserProfileCard({
   session,
+  onPress,
   onOpenBackup,
   onSignOut,
 }: ProfileCardProps) {
-  const { settings, autoSyncStatus, t } = useApp();
+  const { settings, autoSyncStatus, pendingSyncCount, t } = useApp();
   const displayName = formatDisplayUserName(session?.name, session?.email);
   const email = (session?.email || settings.backupEmail || '').trim();
   const syncMeta = getSyncPillMeta(autoSyncStatus, t);
+  const syncLabel =
+    autoSyncStatus === 'pending' && pendingSyncCount > 0
+      ? `${syncMeta.label} (${pendingSyncCount})`
+      : syncMeta.label;
 
-  return (
-    <View style={styles.card}>
+  const cardBody = (
+    <>
       <View style={styles.topRow}>
         <UserAvatar
           name={session?.name}
@@ -168,19 +174,24 @@ export function UserProfileCard({
             <View style={[styles.syncPill, { backgroundColor: syncMeta.bg }]}>
               <Ionicons name={syncMeta.icon} size={12} color={syncMeta.textColor} />
               <Text style={[styles.syncPillText, { color: syncMeta.textColor }]}>
-                {syncMeta.label}
+                {syncLabel}
               </Text>
             </View>
           </View>
         </View>
+        {onPress && (
+          <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
+        )}
       </View>
 
-      <Text style={styles.lastBackupText}>
-        {t.settings.lastBackupLabel}{' '}
-        {settings.lastBackupAt
-          ? formatTimestampDate(settings.lastBackupAt)
-          : t.settings.neverBackedUp}
-      </Text>
+      {(!onPress || Boolean(onOpenBackup || onSignOut)) && (
+        <Text style={styles.lastBackupText}>
+          {t.settings.lastBackupLabel}{' '}
+          {settings.lastBackupAt
+            ? formatTimestampDate(settings.lastBackupAt)
+            : t.settings.neverBackedUp}
+        </Text>
+      )}
 
       {(onOpenBackup || onSignOut) && (
         <View style={styles.actionsRow}>
@@ -202,8 +213,22 @@ export function UserProfileCard({
           )}
         </View>
       )}
-    </View>
+    </>
   );
+
+  if (onPress) {
+    return (
+      <TouchableOpacity
+        style={styles.card}
+        activeOpacity={0.82}
+        onPress={onPress}
+      >
+        {cardBody}
+      </TouchableOpacity>
+    );
+  }
+
+  return <View style={styles.card}>{cardBody}</View>;
 }
 
 const styles = StyleSheet.create({

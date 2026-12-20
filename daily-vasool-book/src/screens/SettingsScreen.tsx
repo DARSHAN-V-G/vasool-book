@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as LocalAuthentication from 'expo-local-authentication';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -8,7 +8,6 @@ import {
   Modal,
   Platform,
   ScrollView,
-  Share,
   StyleSheet,
   Switch,
   TouchableOpacity,
@@ -16,11 +15,11 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText as Text, AppTextInput as TextInput } from '../components/ScaledText';
-import { AppTourModal } from '../components/AppTourModal';
 import { RecoveryModalMode, SafetyRecoveryModal } from '../components/SafetyRecoveryModal';
 import { UserProfileCard } from '../components/UserProfileCard';
 import { useApp } from '../context/AppContext';
-import { exportFullBackupPayload, deleteDcCategory, hashPin, upsertDcCategory } from '../db/repository';
+import { TourTarget, useTour } from '../context/TourContext';
+import { deleteDcCategory, hashPin, upsertDcCategory } from '../db/repository';
 import { useAndroidKeyboardHeight } from '../hooks/useAndroidKeyboardHeight';
 import { tFormat } from '../i18n';
 import {
@@ -42,20 +41,57 @@ import {
   WeekdayIndex,
 } from '../types/domain';
 import {
-  formatCollectionSchedule,
   formatCurrency,
   formatDisplayUserName,
   formatTimestampDate,
-  getWeekdayName,
-  WEEKDAY_INDICES,
 } from '../utils/format';
 import { calculateDcLoanFromCategory } from '../utils/loanMath';
+
+interface OptionRowProps {
+  icon: keyof typeof Ionicons.glyphMap;
+  label: string;
+  onPress: () => void;
+  danger?: boolean;
+}
+
+function SettingsOptionRow({ icon, label, onPress, danger = false }: OptionRowProps) {
+  return (
+    <TouchableOpacity
+      style={styles.optionRow}
+      activeOpacity={0.78}
+      onPress={onPress}
+    >
+      <View
+        style={[
+          styles.optionIconBadge,
+          danger && styles.optionIconBadgeDanger,
+        ]}
+      >
+        <Ionicons
+          name={icon}
+          size={19}
+          color={danger ? COLORS.danger : COLORS.primary}
+        />
+      </View>
+      <Text
+        style={[styles.optionLabel, danger && styles.optionLabelDanger]}
+        numberOfLines={2}
+      >
+        {label}
+      </Text>
+      <Ionicons
+        name="chevron-forward"
+        size={18}
+        color={danger ? COLORS.danger : COLORS.textMuted}
+      />
+    </TouchableOpacity>
+  );
+}
 
 export function SettingsScreen() {
   const {
     settings,
     authSession,
-    autoSyncStatus,
     t,
     categories,
     updateAppSettings,
@@ -63,35 +99,24 @@ export function SettingsScreen() {
     signInWithGoogle,
     signOutGoogle,
   } = useApp();
+  const {
+    startTour,
+    registerScrollView,
+    setTabScrollY,
+    notifyTargetPressed,
+    notifyModalClosed,
+  } = useTour();
   const insets = useSafeAreaInsets();
   const keyboardHeight = useAndroidKeyboardHeight();
-  const mainScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const securityCardYRef = useRef(0);
-  const pinFocusedRef = useRef(false);
-
-  const scrollPinCardIntoView = useCallback(() => {
-    setTimeout(() => {
-      mainScrollRef.current?.scrollTo({
-        y: Math.max(0, securityCardYRef.current - 16),
-        animated: true,
-      });
-    }, 120);
-  }, []);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
 
   useEffect(() => {
-    if (keyboardHeight > 0 && pinFocusedRef.current) {
-      scrollPinCardIntoView();
-    } else if (keyboardHeight === 0) {
-      pinFocusedRef.current = false;
-    }
-  }, [keyboardHeight, scrollPinCardIntoView]);
+    return registerScrollView('SettingsTab', scrollRef);
+  }, [registerScrollView]);
 
-  const handlePinFocus = useCallback(() => {
-    pinFocusedRef.current = true;
-    if (keyboardHeight > 0 || Platform.OS === 'ios') {
-      scrollPinCardIntoView();
-    }
-  }, [keyboardHeight, scrollPinCardIntoView]);
+  const [languageModalVisible, setLanguageModalVisible] = useState(false);
+  const [pdfReminderModalVisible, setPdfReminderModalVisible] = useState(false);
+  const [securityModalVisible, setSecurityModalVisible] = useState(false);
 
   const [categoriesModalVisible, setCategoriesModalVisible] = useState(false);
   const [categoriesModalView, setCategoriesModalView] = useState<'LIST' | 'EDIT'>('LIST');
@@ -108,7 +133,6 @@ export function SettingsScreen() {
   );
 
   const [newPin, setNewPin] = useState('');
-  const [showTourModal, setShowTourModal] = useState(false);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [backupModalVisible, setBackupModalVisible] = useState(false);
@@ -201,19 +225,14 @@ export function SettingsScreen() {
   };
 
   const openScheduleModal = () => {
-    setDraftExcludedDays([...settings.defaultExcludedDays]);
+    setDraftExcludedDays(settings.defaultExcludedDays.length > 0 ? [0] : []);
     setScheduleModalVisible(true);
-  };
-
-  const handleToggleDraftExcludedDay = (day: WeekdayIndex) => {
-    setDraftExcludedDays((prev) =>
-      prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day].sort((a, b) => a - b)
-    );
   };
 
   const handleSaveSchedule = async () => {
     await updateAppSettings({ defaultExcludedDays: draftExcludedDays });
     setScheduleModalVisible(false);
+    notifyModalClosed();
     Alert.alert(t.common.success, t.settings.scheduleSaved);
   };
 
@@ -301,17 +320,6 @@ export function SettingsScreen() {
     }
   };
 
-  const autoSyncLabel =
-    autoSyncStatus === 'syncing'
-      ? t.settings.autoSyncSyncing
-      : autoSyncStatus === 'synced'
-        ? t.settings.autoSyncSynced
-        : autoSyncStatus === 'pending'
-          ? t.settings.autoSyncPending
-          : autoSyncStatus === 'error'
-            ? t.settings.autoSyncError
-            : t.settings.autoSyncUnconfigured;
-
   const internalServerUrl = (
     settings.backupServerUrl || 'https://vasool-book.onrender.com'
   ).trim();
@@ -336,10 +344,61 @@ export function SettingsScreen() {
     }
   };
 
-  const handleGoogleSignOut = async () => {
-    await signOutGoogle();
-    setBackupModalVisible(false);
-    Alert.alert(t.common.success, t.settings.googleSignedOutMsg);
+  const performSignOut = async (skipBackup = false) => {
+    try {
+      setBusyAction('signOut');
+      const outcome = await signOutGoogle({ skipBackup });
+      if (!outcome.signedOut) {
+        Alert.alert(
+          t.settings.signOutBackupFailedTitle,
+          tFormat(t.settings.signOutBackupFailedBody, {
+            error: outcome.backupError || 'Unknown error',
+          }),
+          [
+            { text: t.common.cancel, style: 'cancel' },
+            {
+              text: t.settings.signOutAnywayBtn,
+              style: 'destructive',
+              onPress: () => {
+                void performSignOut(true);
+              },
+            },
+          ]
+        );
+        return;
+      }
+      setBackupModalVisible(false);
+      Alert.alert(
+        t.common.success,
+        outcome.backedUp
+          ? tFormat(t.settings.signOutBackedUpSuccess, {
+              borrowers: outcome.borrowerCount ?? 0,
+              loans: outcome.loanCount ?? 0,
+            })
+          : t.settings.googleSignedOutMsg
+      );
+    } catch (err) {
+      Alert.alert(t.common.error, (err as Error).message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const confirmGoogleSignOut = () => {
+    Alert.alert(
+      t.settings.signOutConfirmTitle,
+      t.settings.signOutConfirmBody,
+      [
+        { text: t.common.cancel, style: 'cancel' },
+        {
+          text: t.settings.googleSignOutBtn,
+          style: 'destructive',
+          onPress: () => {
+            void performSignOut(false);
+          },
+        },
+      ]
+    );
   };
 
   const handleTestConnection = async () => {
@@ -443,295 +502,369 @@ export function SettingsScreen() {
     }
   };
 
-  const handleExportJson = async () => {
-    const payload = await exportFullBackupPayload('Manual share export');
-    await Share.share({
-      message: JSON.stringify(payload, null, 2),
-    });
-  };
-
   return (
     <ScrollView
-      ref={mainScrollRef}
+      ref={scrollRef}
       style={styles.container}
-      contentContainerStyle={[
-        styles.content,
-        keyboardHeight > 0 && { paddingBottom: keyboardHeight + 80 },
-      ]}
+      contentContainerStyle={styles.content}
       keyboardShouldPersistTaps="handled"
       showsHorizontalScrollIndicator={false}
+      onScroll={(e) => setTabScrollY('SettingsTab', e.nativeEvent.contentOffset.y)}
+      scrollEventThrottle={16}
     >
-      {/* Account Profile Card */}
+      {/* Top Profile Card */}
       <UserProfileCard
         session={authSession}
-        onOpenBackup={() => {
+        onPress={() => {
           setBackupModalView('MAIN');
           setBackupModalVisible(true);
         }}
-        onSignOut={handleGoogleSignOut}
       />
 
-      {/* Language Switcher */}
-      <View style={styles.card}>
-        <Text style={styles.sectionTitle}>{t.settings.languageSection}</Text>
-         <View style={styles.langRow}>
-          <TouchableOpacity
-            style={[
-              styles.langBtn,
-              settings.language === 'en' && styles.langBtnActive,
-            ]}
-            onPress={() => handleLanguageSwitch('en')}
-          >
-            <Text
-              style={[
-                styles.langText,
-                settings.language === 'en' && styles.langTextActive,
-              ]}
-            >
-              {t.settings.englishLabel}
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[
-              styles.langBtn,
-              settings.language === 'ta' && styles.langBtnActive,
-            ]}
-            onPress={() => handleLanguageSwitch('ta')}
-          >
-            <Text
-              style={[
-                styles.langText,
-                settings.language === 'ta' && styles.langTextActive,
-              ]}
-            >
-              {t.settings.tamilLabel}
-            </Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      {/* DC Categories & Default Collection Schedule */}
-      <View style={styles.card}>
-        <Text style={styles.sectionTitle}>{t.settings.categoriesSection}</Text>
-        <TouchableOpacity
-          style={styles.backupLaunchBtn}
-          onPress={openCategoriesModal}
-        >
-          <View style={styles.backupLaunchLeft}>
-            <Ionicons name="pricetags-outline" size={18} color={COLORS.primary} />
-            <Text style={styles.backupLaunchText}>
-              {t.settings.manageCategoriesBtn}
-            </Text>
-          </View>
-          <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.backupLaunchBtn, { marginTop: 8 }]}
-          onPress={openScheduleModal}
-        >
-          <View style={styles.backupLaunchLeft}>
-            <Ionicons name="calendar-outline" size={18} color={COLORS.primary} />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.backupLaunchText}>
-                {t.settings.defaultScheduleBtn}
-              </Text>
-              <Text style={styles.backupLaunchSubText} numberOfLines={1}>
-                {formatCollectionSchedule(
-                  null,
-                  settings.defaultExcludedDays,
-                  settings.language,
-                  false
-                )}
-              </Text>
-            </View>
-          </View>
-          <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
-        </TouchableOpacity>
-      </View>
-
-      {/* Security: Biometric + 4-digit PIN */}
-      <View
-        style={styles.card}
-        onLayout={(e) => {
-          securityCardYRef.current = e.nativeEvent.layout.y;
-        }}
-      >
-        <Text style={styles.sectionTitle}>{t.settings.securitySection}</Text>
-
-        <View style={styles.switchRow}>
-          <Text style={styles.switchLabel}>{t.settings.pinToggleLabel}</Text>
-          <Switch
-            value={settings.pinEnabled}
-            onValueChange={handleTogglePin}
-            trackColor={{ true: COLORS.primary }}
+      {/* Section 1: Preferences */}
+      <View style={styles.sectionBlock}>
+        <Text style={styles.sectionLabel}>{t.settings.preferencesSection}</Text>
+        <TourTarget id="settings_language">
+          <SettingsOptionRow
+            icon="language-outline"
+            label={t.settings.languageRow}
+            onPress={() => {
+              notifyTargetPressed('settings_language');
+              setLanguageModalVisible(true);
+            }}
           />
-        </View>
-
-        <View style={styles.pinRow}>
-          <TextInput
-            style={[styles.input, { flex: 1, marginBottom: 0 }]}
-            keyboardType="number-pad"
-            secureTextEntry
-            maxLength={4}
-            value={newPin}
-            onChangeText={setNewPin}
-            onFocus={handlePinFocus}
-            placeholder={t.settings.setPinPlaceholder}
-            placeholderTextColor={COLORS.textMuted}
+        </TourTarget>
+        <TourTarget id="settings_pdf_reminder">
+          <SettingsOptionRow
+            icon="notifications-outline"
+            label={t.settings.pdfReminderToggleLabel}
+            onPress={() => {
+              notifyTargetPressed('settings_pdf_reminder');
+              setPdfReminderModalVisible(true);
+            }}
           />
-          <TouchableOpacity style={styles.inlineBtn} onPress={handleSavePin}>
-            <Text style={styles.inlineBtnText}>{t.settings.savePinBtn}</Text>
-          </TouchableOpacity>
-        </View>
-
-        <View style={[styles.switchRow, { marginTop: 14 }]}>
-          <Text style={styles.switchLabel}>{t.settings.biometricToggleLabel}</Text>
-          <Switch
-            value={settings.biometricEnabled}
-            onValueChange={handleToggleBiometric}
-            trackColor={{ true: COLORS.primary }}
-          />
-        </View>
+        </TourTarget>
       </View>
 
-      {/* MongoDB Cloud Backup */}
-      <View style={styles.card}>
-        <Text style={styles.sectionTitle}>{t.settings.backupSection}</Text>
-
-        {authSession && (
-          <View style={styles.accountSummaryRow}>
-            <Ionicons name="logo-google" size={15} color={COLORS.primary} />
-            <Text style={styles.accountSummaryText} numberOfLines={1}>
-              {authSession.name?.trim()
-                ? `${authSession.name.trim()} · ${authSession.email}`
-                : authSession.email}
-            </Text>
-          </View>
-        )}
-
-        <Text style={styles.metaText}>
-          {t.settings.lastBackupLabel}{' '}
-          {settings.lastBackupAt
-            ? formatTimestampDate(settings.lastBackupAt)
-            : t.settings.neverBackedUp}
-        </Text>
-        <Text style={styles.helper}>{t.settings.autoSyncNote} · {autoSyncLabel}</Text>
-
-        <TouchableOpacity
-          style={styles.backupLaunchBtn}
-          onPress={() => {
-            setBackupModalView('MAIN');
-            setBackupModalVisible(true);
-          }}
-        >
-          <View style={styles.backupLaunchLeft}>
-            <Ionicons name="cloud-outline" size={18} color={COLORS.primary} />
-            <Text style={styles.backupLaunchText}>
-              {t.settings.openBackupModalBtn}
-            </Text>
-          </View>
-          <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
-        </TouchableOpacity>
-
-        <View style={[styles.switchRow, { marginTop: 14, marginBottom: 4 }]}>
-          <Text style={styles.switchLabel}>{t.settings.pdfReminderToggleLabel}</Text>
-          <Switch
-            value={settings.pdfReminderEnabled}
-            onValueChange={handleTogglePdfReminder}
-            trackColor={{ true: COLORS.primary }}
+      {/* Section 2: Daily Collection Setup */}
+      <View style={styles.sectionBlock}>
+        <Text style={styles.sectionLabel}>{t.settings.collectionRulesSection}</Text>
+        <TourTarget id="settings_categories">
+          <SettingsOptionRow
+            icon="layers-outline"
+            label={t.settings.categoriesRow}
+            onPress={() => {
+              notifyTargetPressed('settings_categories');
+              openCategoriesModal();
+            }}
           />
-        </View>
-        <View style={styles.pdfMetaRow}>
-          <Text style={[styles.metaText, { marginBottom: 0, flex: 1 }]}>
-            {t.settings.pdfReminderLastLabel}{' '}
-            {settings.lastAllTimePdfAt
-              ? formatTimestampDate(settings.lastAllTimePdfAt)
-              : t.settings.neverBackedUp}
-          </Text>
-          <TouchableOpacity
-            style={styles.inlineBtn}
-            onPress={handleTestPdfReminder}
-          >
-            <Text style={styles.inlineBtnText}>{t.settings.pdfReminderTestBtn}</Text>
-          </TouchableOpacity>
-        </View>
+        </TourTarget>
+        <TourTarget id="settings_schedule">
+          <SettingsOptionRow
+            icon="calendar-outline"
+            label={t.settings.defaultScheduleBtn}
+            onPress={() => {
+              notifyTargetPressed('settings_schedule');
+              openScheduleModal();
+            }}
+          />
+        </TourTarget>
       </View>
 
-      {/* Data Safety & Recovery */}
-      <View style={styles.card}>
-        <Text style={styles.sectionTitle}>{t.settings.recoverySection}</Text>
-
-        <TouchableOpacity
-          style={styles.backupLaunchBtn}
-          onPress={() => {
-            setRecoveryModalMode('TRASH');
-            setRecoveryModalVisible(true);
-          }}
-        >
-          <View style={styles.backupLaunchLeft}>
-            <Ionicons name="trash-outline" size={18} color={COLORS.primary} />
-            <Text style={styles.backupLaunchText}>{t.settings.trashBtn}</Text>
-          </View>
-          <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.backupLaunchBtn, { marginTop: 8 }]}
-          onPress={() => {
-            setRecoveryModalMode('AUDIT');
-            setRecoveryModalVisible(true);
-          }}
-        >
-          <View style={styles.backupLaunchLeft}>
-            <Ionicons name="list-outline" size={18} color={COLORS.primary} />
-            <Text style={styles.backupLaunchText}>{t.settings.auditLogBtn}</Text>
-          </View>
-          <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.backupLaunchBtn, { marginTop: 8 }]}
-          onPress={() => {
-            setRecoveryModalMode('SAFETY');
-            setRecoveryModalVisible(true);
-          }}
-        >
-          <View style={styles.backupLaunchLeft}>
-            <Ionicons name="shield-checkmark-outline" size={18} color={COLORS.primary} />
-            <Text style={styles.backupLaunchText}>{t.settings.safetyBackupsBtn}</Text>
-          </View>
-          <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.backupLaunchBtn, { marginTop: 8 }]}
-          onPress={() => setShowTourModal(true)}
-        >
-          <View style={styles.backupLaunchLeft}>
-            <Ionicons name="compass-outline" size={18} color={COLORS.primary} />
-            <Text style={styles.backupLaunchText}>{t.settings.tourBtn}</Text>
-          </View>
-          <Ionicons name="chevron-forward" size={18} color={COLORS.textSecondary} />
-        </TouchableOpacity>
+      {/* Section 3: Security */}
+      <View style={styles.sectionBlock}>
+        <Text style={styles.sectionLabel}>{t.settings.securityHeaderSection}</Text>
+        <TourTarget id="settings_security">
+          <SettingsOptionRow
+            icon="lock-closed-outline"
+            label={t.settings.securitySection}
+            onPress={() => {
+              notifyTargetPressed('settings_security');
+              setSecurityModalVisible(true);
+            }}
+          />
+        </TourTarget>
       </View>
 
-      <AppTourModal
-        visible={showTourModal}
-        onClose={() => setShowTourModal(false)}
-      />
+      {/* Section 4: Cloud & Data Safety */}
+      <View style={styles.sectionBlock}>
+        <Text style={styles.sectionLabel}>{t.settings.cloudDataSection}</Text>
+        <TourTarget id="settings_cloud_backup">
+          <SettingsOptionRow
+            icon="cloud-outline"
+            label={t.settings.cloudBackupRow}
+            onPress={() => {
+              notifyTargetPressed('settings_cloud_backup');
+              setBackupModalView('MAIN');
+              setBackupModalVisible(true);
+            }}
+          />
+        </TourTarget>
+        <TourTarget id="settings_recovery_group">
+          <SettingsOptionRow
+            icon="trash-outline"
+            label={t.settings.trashTitle}
+            onPress={() => {
+              notifyTargetPressed('settings_recovery_group');
+              setRecoveryModalMode('TRASH');
+              setRecoveryModalVisible(true);
+            }}
+          />
+          <SettingsOptionRow
+            icon="document-text-outline"
+            label={t.settings.auditLogBtn}
+            onPress={() => {
+              notifyTargetPressed('settings_recovery_group');
+              setRecoveryModalMode('AUDIT');
+              setRecoveryModalVisible(true);
+            }}
+          />
+          <SettingsOptionRow
+            icon="shield-checkmark-outline"
+            label={t.settings.safetyBackupsBtn}
+            onPress={() => {
+              notifyTargetPressed('settings_recovery_group');
+              setRecoveryModalMode('SAFETY');
+              setRecoveryModalVisible(true);
+            }}
+          />
+        </TourTarget>
+      </View>
+
+      {/* Section 5: Support & Account */}
+      <View style={styles.sectionBlock}>
+        <Text style={styles.sectionLabel}>{t.settings.supportSection}</Text>
+        <SettingsOptionRow
+          icon="compass-outline"
+          label={t.settings.tourBtn}
+          onPress={startTour}
+        />
+        <SettingsOptionRow
+          icon="log-out-outline"
+          label={t.settings.googleSignOutBtn}
+          onPress={confirmGoogleSignOut}
+          danger
+        />
+      </View>
 
       <SafetyRecoveryModal
         visible={recoveryModalVisible}
         initialMode={recoveryModalMode}
-        onClose={() => setRecoveryModalVisible(false)}
+        onClose={() => {
+          setRecoveryModalVisible(false);
+          notifyModalClosed();
+        }}
       />
+
+      {/* App Language Modal */}
+      <Modal
+        visible={languageModalVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => {
+          setLanguageModalVisible(false);
+          notifyModalClosed();
+        }}
+      >
+        <View style={styles.backdrop}>
+          <View
+            style={[
+              styles.sheet,
+              { paddingBottom: Math.max(20, insets.bottom + 12) },
+            ]}
+          >
+            <View style={styles.sheetHeader}>
+              <Text style={styles.sheetTitle}>{t.settings.languageRow}</Text>
+              <TouchableOpacity
+                onPress={() => {
+                  setLanguageModalVisible(false);
+                  notifyModalClosed();
+                }}
+              >
+                <Text style={styles.closeText}>{t.common.close}</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ gap: 10 }}>
+              <TouchableOpacity
+                style={[
+                  styles.langOptionCard,
+                  settings.language === 'en' && styles.langOptionCardActive,
+                ]}
+                onPress={() => handleLanguageSwitch('en')}
+              >
+                <Text
+                  style={[
+                    styles.langOptionText,
+                    settings.language === 'en' && styles.langTextActive,
+                  ]}
+                >
+                  {t.settings.englishLabel}
+                </Text>
+                {settings.language === 'en' && (
+                  <Ionicons name="checkmark-circle" size={20} color={COLORS.primary} />
+                )}
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.langOptionCard,
+                  settings.language === 'ta' && styles.langOptionCardActive,
+                ]}
+                onPress={() => handleLanguageSwitch('ta')}
+              >
+                <Text
+                  style={[
+                    styles.langOptionText,
+                    settings.language === 'ta' && styles.langTextActive,
+                  ]}
+                >
+                  {t.settings.tamilLabel}
+                </Text>
+                {settings.language === 'ta' && (
+                  <Ionicons name="checkmark-circle" size={20} color={COLORS.primary} />
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Weekly PDF Reminder Modal */}
+      <Modal
+        visible={pdfReminderModalVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => {
+          setPdfReminderModalVisible(false);
+          notifyModalClosed();
+        }}
+      >
+        <View style={styles.backdrop}>
+          <View
+            style={[
+              styles.sheet,
+              { paddingBottom: Math.max(20, insets.bottom + 12) },
+            ]}
+          >
+            <View style={styles.sheetHeader}>
+              <Text style={styles.sheetTitle}>{t.settings.pdfReminderToggleLabel}</Text>
+              <TouchableOpacity
+                onPress={() => {
+                  setPdfReminderModalVisible(false);
+                  notifyModalClosed();
+                }}
+              >
+                <Text style={styles.closeText}>{t.common.close}</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.switchRow}>
+              <Text style={styles.switchLabel}>{t.settings.pdfReminderToggleLabel}</Text>
+              <Switch
+                value={settings.pdfReminderEnabled}
+                onValueChange={handleTogglePdfReminder}
+                trackColor={{ true: COLORS.primary }}
+              />
+            </View>
+
+            <Text style={styles.metaText}>
+              {t.settings.pdfReminderLastLabel}{' '}
+              {settings.lastAllTimePdfAt
+                ? formatTimestampDate(settings.lastAllTimePdfAt)
+                : t.settings.neverBackedUp}
+            </Text>
+
+            <TouchableOpacity
+              style={styles.primaryBtn}
+              onPress={handleTestPdfReminder}
+            >
+              <Text style={styles.primaryBtnText}>{t.settings.pdfReminderTestBtn}</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Security (Fingerprint & PIN) Modal */}
+      <Modal
+        visible={securityModalVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => {
+          setSecurityModalVisible(false);
+          notifyModalClosed();
+        }}
+      >
+        <KeyboardAvoidingView
+          style={[
+            styles.backdrop,
+            keyboardHeight > 0 && { paddingBottom: keyboardHeight },
+          ]}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View
+            style={[
+              styles.sheet,
+              { paddingBottom: keyboardHeight > 0 ? 16 : Math.max(20, insets.bottom + 12) },
+            ]}
+          >
+            <View style={styles.sheetHeader}>
+              <Text style={styles.sheetTitle}>{t.settings.securitySection}</Text>
+              <TouchableOpacity
+                onPress={() => {
+                  setSecurityModalVisible(false);
+                  notifyModalClosed();
+                }}
+              >
+                <Text style={styles.closeText}>{t.common.close}</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.switchRow}>
+              <Text style={styles.switchLabel}>{t.settings.pinToggleLabel}</Text>
+              <Switch
+                value={settings.pinEnabled}
+                onValueChange={handleTogglePin}
+                trackColor={{ true: COLORS.primary }}
+              />
+            </View>
+
+            <View style={styles.pinRow}>
+              <TextInput
+                style={[styles.input, { flex: 1, marginBottom: 0 }]}
+                keyboardType="number-pad"
+                secureTextEntry
+                maxLength={4}
+                value={newPin}
+                onChangeText={setNewPin}
+                placeholder={t.settings.setPinPlaceholder}
+                placeholderTextColor={COLORS.textMuted}
+              />
+              <TouchableOpacity style={styles.inlineBtn} onPress={handleSavePin}>
+                <Text style={styles.inlineBtnText}>{t.settings.savePinBtn}</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={[styles.switchRow, { marginTop: 14, marginBottom: 4 }]}>
+              <Text style={styles.switchLabel}>{t.settings.biometricToggleLabel}</Text>
+              <Switch
+                value={settings.biometricEnabled}
+                onValueChange={handleToggleBiometric}
+                trackColor={{ true: COLORS.primary }}
+              />
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
 
       <Modal
         visible={backupModalVisible}
         animationType="slide"
         transparent
-        onRequestClose={() => setBackupModalVisible(false)}
+        onRequestClose={() => {
+          setBackupModalVisible(false);
+          notifyModalClosed();
+        }}
       >
         <KeyboardAvoidingView
           style={[
@@ -767,7 +900,12 @@ export function SettingsScreen() {
                     : t.settings.backupSection}
                 </Text>
               </View>
-              <TouchableOpacity onPress={() => setBackupModalVisible(false)}>
+              <TouchableOpacity
+                onPress={() => {
+                  setBackupModalVisible(false);
+                  notifyModalClosed();
+                }}
+              >
                 <Text style={styles.closeText}>{t.common.close}</Text>
               </TouchableOpacity>
             </View>
@@ -827,7 +965,6 @@ export function SettingsScreen() {
                     ? formatTimestampDate(settings.lastBackupAt)
                     : t.settings.neverBackedUp}
                 </Text>
-                <Text style={styles.helper}>{t.settings.autoSyncNote} · {autoSyncLabel}</Text>
 
                 <Text style={styles.label}>{t.settings.backupEmailLabel}</Text>
                 {authSession ? (
@@ -845,7 +982,7 @@ export function SettingsScreen() {
                     </View>
                     <TouchableOpacity
                       style={styles.signOutBtn}
-                      onPress={handleGoogleSignOut}
+                      onPress={confirmGoogleSignOut}
                       disabled={busyAction !== null}
                     >
                       <Text style={styles.signOutBtnText}>
@@ -865,9 +1002,6 @@ export function SettingsScreen() {
                     </Text>
                   </TouchableOpacity>
                 )}
-                <Text style={styles.helper}>
-                  {authSession ? t.settings.backupEmailHint : t.settings.googleNotSignedIn}
-                </Text>
 
                 {busyAction && (
                   <ActivityIndicator
@@ -876,7 +1010,7 @@ export function SettingsScreen() {
                   />
                 )}
 
-                <View style={styles.btnGrid}>
+                <View style={[styles.btnGrid, { marginTop: 10 }]}>
                   <TouchableOpacity
                     style={styles.secondaryBtn}
                     onPress={handleTestConnection}
@@ -903,34 +1037,14 @@ export function SettingsScreen() {
                   </TouchableOpacity>
                 </View>
 
-                <View style={[styles.btnGrid, { marginTop: 8 }]}>
-                  <TouchableOpacity
-                    style={styles.secondaryBtn}
-                    onPress={() => performRestore()}
-                    disabled={busyAction !== null}
-                  >
-                    <Text style={styles.secondaryBtnText}>
-                      {t.settings.restoreLatestBtn}
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={styles.secondaryBtn}
-                    onPress={handleViewHistory}
-                    disabled={busyAction !== null}
-                  >
-                    <Text style={styles.secondaryBtnText}>
-                      {t.settings.viewHistoryBtn}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-
                 <TouchableOpacity
-                  style={[styles.secondaryBtn, { marginTop: 10, marginBottom: 8 }]}
-                  onPress={handleExportJson}
+                  style={[styles.fullSecondaryBtn, { marginTop: 10, marginBottom: 8 }]}
+                  onPress={handleViewHistory}
+                  disabled={busyAction !== null}
                 >
+                  <Ionicons name="time-outline" size={16} color={COLORS.textPrimary} />
                   <Text style={styles.secondaryBtnText}>
-                    {t.settings.exportJsonBtn}
+                    {t.settings.viewHistoryBtn}
                   </Text>
                 </TouchableOpacity>
               </ScrollView>
@@ -942,7 +1056,10 @@ export function SettingsScreen() {
         visible={categoriesModalVisible}
         animationType="slide"
         transparent
-        onRequestClose={() => setCategoriesModalVisible(false)}
+        onRequestClose={() => {
+          setCategoriesModalVisible(false);
+          notifyModalClosed();
+        }}
       >
         <KeyboardAvoidingView
           style={[
@@ -980,7 +1097,12 @@ export function SettingsScreen() {
                     : t.settings.categoriesModalTitle}
                 </Text>
               </View>
-              <TouchableOpacity onPress={() => setCategoriesModalVisible(false)}>
+              <TouchableOpacity
+                onPress={() => {
+                  setCategoriesModalVisible(false);
+                  notifyModalClosed();
+                }}
+              >
                 <Text style={styles.closeText}>{t.common.close}</Text>
               </TouchableOpacity>
             </View>
@@ -1191,7 +1313,10 @@ export function SettingsScreen() {
         visible={scheduleModalVisible}
         animationType="slide"
         transparent
-        onRequestClose={() => setScheduleModalVisible(false)}
+        onRequestClose={() => {
+          setScheduleModalVisible(false);
+          notifyModalClosed();
+        }}
       >
         <View style={styles.backdrop}>
           <View
@@ -1202,12 +1327,15 @@ export function SettingsScreen() {
           >
             <View style={styles.sheetHeader}>
               <Text style={styles.sheetTitle}>{t.settings.defaultScheduleModalTitle}</Text>
-              <TouchableOpacity onPress={() => setScheduleModalVisible(false)}>
+              <TouchableOpacity
+                onPress={() => {
+                  setScheduleModalVisible(false);
+                  notifyModalClosed();
+                }}
+              >
                 <Text style={styles.closeText}>{t.common.close}</Text>
               </TouchableOpacity>
             </View>
-
-            <Text style={styles.helper}>{t.settings.defaultScheduleDesc}</Text>
 
             <View style={{ gap: 8, marginBottom: 12 }}>
               <TouchableOpacity
@@ -1249,39 +1377,27 @@ export function SettingsScreen() {
               </TouchableOpacity>
             </View>
 
-            <Text style={styles.label}>{t.borrowers.selectScheduleHint}</Text>
-            <View style={styles.editDayChipsRow}>
-              {WEEKDAY_INDICES.map((day) => {
-                const isOff = draftExcludedDays.includes(day);
-                return (
-                  <TouchableOpacity
-                    key={day}
-                    style={[
-                      styles.editDayChip,
-                      isOff && styles.editDayChipActive,
-                    ]}
-                    onPress={() => handleToggleDraftExcludedDay(day)}
-                  >
-                    <Text
-                      style={[
-                        styles.editDayChipText,
-                        isOff && styles.editDayChipTextActive,
-                      ]}
-                    >
-                      {getWeekdayName(day, settings.language, true)}
-                      {isOff ? ' ✕' : ''}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-
             <TouchableOpacity
-              style={[styles.primaryBtn, { marginTop: 14 }]}
+              style={[styles.primaryBtn, { marginTop: 4 }]}
               onPress={handleSaveSchedule}
             >
               <Text style={styles.primaryBtnText}>{t.common.save}</Text>
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={busyAction === 'signOut'}
+        transparent
+        animationType="fade"
+      >
+        <View style={styles.signOutBusyBackdrop}>
+          <View style={styles.signOutBusyCard}>
+            <ActivityIndicator size="large" color={COLORS.primary} />
+            <Text style={styles.signOutBusyText}>
+              {t.settings.signingOutBackupProgress}
+            </Text>
           </View>
         </View>
       </Modal>
@@ -1342,6 +1458,68 @@ const styles = StyleSheet.create({
   },
   langText: {
     fontSize: 14,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+  },
+  sectionBlock: {
+    marginBottom: 14,
+  },
+  sectionLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+    marginBottom: 8,
+    marginLeft: 4,
+  },
+  optionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.surface,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    gap: 12,
+  },
+  optionIconBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: COLORS.primaryLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  optionIconBadgeDanger: {
+    backgroundColor: COLORS.dangerLight,
+  },
+  optionLabel: {
+    flex: 1,
+    fontSize: 14.5,
+    fontWeight: '600',
+    color: COLORS.textPrimary,
+  },
+  optionLabelDanger: {
+    color: COLORS.danger,
+  },
+  langOptionCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.surfaceMuted,
+  },
+  langOptionCardActive: {
+    borderColor: COLORS.primary,
+    backgroundColor: COLORS.primaryLight,
+  },
+  langOptionText: {
+    fontSize: 15,
     fontWeight: '700',
     color: COLORS.textPrimary,
   },
@@ -1452,6 +1630,17 @@ const styles = StyleSheet.create({
   },
   secondaryBtn: {
     flex: 1,
+    backgroundColor: COLORS.surfaceMuted,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingVertical: 12,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fullSecondaryBtn: {
+    flexDirection: 'row',
+    gap: 6,
     backgroundColor: COLORS.surfaceMuted,
     borderWidth: 1,
     borderColor: COLORS.border,
@@ -1754,5 +1943,29 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '700',
     color: COLORS.primary,
+  },
+  signOutBusyBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  signOutBusyCard: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 16,
+    paddingHorizontal: 24,
+    paddingVertical: 22,
+    alignItems: 'center',
+    gap: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    minWidth: 230,
+  },
+  signOutBusyText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+    textAlign: 'center',
   },
 });
